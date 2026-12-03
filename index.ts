@@ -27,13 +27,41 @@ import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
  * ========================================================================== */
 
 const PORT = Number(process.env.PORT || 5000);
-const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const IS_VERCEL = !!process.env.VERCEL;
+const IS_PRODUCTION = process.env.NODE_ENV === "production" || IS_VERCEL;
+const RUNTIME_ENVIRONMENT = IS_PRODUCTION ? "production" : "development";
 
-const CLIENT_URL = (process.env.CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
-const BETTER_AUTH_URL = (process.env.BETTER_AUTH_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+function normalizePublicUrl(value: string | undefined, productionFallback: string, localFallback: string): string {
+  const candidate = value?.trim().replace(/\/$/, "");
+  if (!candidate) return IS_VERCEL ? productionFallback : localFallback;
+  if (IS_VERCEL && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(candidate)) {
+    return productionFallback;
+  }
+  return candidate;
+}
 
-const MONGODB_URI = process.env.MONGODB_URI;
+function normalizeMongoUri(value: string | undefined): string | undefined {
+  const candidate = value?.trim();
+  if (!candidate) return undefined;
+  const srvIndex = candidate.lastIndexOf("mongodb+srv://");
+  if (srvIndex > 0) return candidate.slice(srvIndex);
+  const standardIndex = candidate.lastIndexOf("mongodb://");
+  if (standardIndex > 0) return candidate.slice(standardIndex);
+  return candidate;
+}
+
+const CLIENT_URL = normalizePublicUrl(
+  process.env.CLIENT_URL,
+  "https://netrokona-collectorate-school.vercel.app",
+  "http://localhost:3000",
+);
+const BETTER_AUTH_URL = normalizePublicUrl(
+  process.env.BETTER_AUTH_URL,
+  "https://ncs-collectorate-server.vercel.app",
+  `http://localhost:${PORT}`,
+);
+
+const MONGODB_URI = normalizeMongoUri(process.env.MONGODB_URI);
 const DB_NAME = process.env.DB_NAME;
 
 const IMGBB_API_KEY = process.env.IMGBB_API_KEY?.trim();
@@ -68,15 +96,12 @@ const STATS = {
 };
 
 
-const LOGO_URL =
-  process.env.SCHOOL_LOGO_URL ||
-  "https://i.ibb.co.com/DBVgsGm/LOGO-2.jpg";
+// Official school branding supplied by the project owner.
+const LOGO_URL = "https://i.ibb.co.com/DBVgsGm/LOGO-2.jpg";
 
 const HERO_SLIDES = [
-  process.env.HERO_SLIDE_1 ||
-    "https://i.ibb.co.com/j9p9vNfJ/images-1.jpg",
-  process.env.HERO_SLIDE_2 ||
-    "https://i.ibb.co.com/67z0dmbS/images.jpg",
+  "https://i.ibb.co.com/HLwjJ48L/netrakona-collectorate-school.jpg",
+  "https://i.ibb.co.com/HpqZbmx7/Whats-App-Image-2026-12-03-at-21-18-09.jpg",
 ];
 
 const API_VERSION = "7.0.0";
@@ -1127,7 +1152,7 @@ app.get("/", (_req, res) => {
       </div>
       <div class="card">
         <div class="card-label"><span class="card-label-icon">${ICONS.zap}</span> Environment</div>
-        <div class="card-val">${escapeHtml(process.env.NODE_ENV || "development")}</div>
+        <div class="card-val">${escapeHtml(RUNTIME_ENVIRONMENT)}</div>
         <div class="card-sub">Runtime configuration</div>
       </div>
       <div class="card">
@@ -1207,7 +1232,7 @@ app.get("/api/health", catchAsync(async (req, res) => {
     ...(IS_PRODUCTION ? {} : { dbError: dbOk ? undefined : dbError }),
     uptime: process.uptime(), timestamp: new Date().toISOString(),
     memory: process.memoryUsage(),
-    environment: process.env.NODE_ENV || "development",
+    environment: RUNTIME_ENVIRONMENT,
     platform: IS_VERCEL ? "vercel" : "node",
     version: API_VERSION, institution: SCHOOL_NAME, eiin: SCHOOL_EIIN,
   };
@@ -1443,7 +1468,7 @@ app.get("/api/config/auth", catchAsync(async (_req, res) => {
     authBaseURL: BETTER_AUTH_URL, clientOrigin: CLIENT_URL,
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID),
     emailVerification: RESEND_API_KEY ? "resend" : "console",
-    environment: process.env.NODE_ENV, version: API_VERSION,
+    environment: RUNTIME_ENVIRONMENT, version: API_VERSION,
     institution: SCHOOL_NAME, eiin: SCHOOL_EIIN,
   });
 }));
@@ -2147,7 +2172,7 @@ if (!IS_VERCEL) {
       console.log(`🏫  Institution       → ${SCHOOL_NAME}`);
       console.log(`🎫  EIIN              → ${SCHOOL_EIIN}`);
       console.log(`📅  Established       → ${SCHOOL_ESTABLISHED} (${STATS.years} years)`);
-      console.log(`✅  Environment       → ${process.env.NODE_ENV || "development"}`);
+      console.log(`✅  Environment       → ${RUNTIME_ENVIRONMENT}`);
       console.log(`📦  API Version       → v${API_VERSION} (${API_CODENAME})`);
       console.log(`✨  Animations        → 25 active (respects reduced motion)`);
       console.log("─────────────────────────────────────────────────");
