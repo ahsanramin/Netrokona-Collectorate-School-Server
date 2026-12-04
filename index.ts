@@ -126,7 +126,7 @@ interface BaseDoc extends Document { _id: ObjectId; createdAt: Date; updatedAt?:
 interface UserDoc extends BaseDoc { id: string; email: string; emailVerified: boolean; name: string; image?: string | null; role: "admin" | "member"; phone?: string; address?: string; }
 interface NoticeDoc extends BaseDoc { title: string; content: string; category: string; featured: boolean; authorId: string; authorName: string; }
 interface ArticleDoc extends BaseDoc { title: string; slug: string; excerpt: string; content: string; coverImage: string | null; category: string; authorId: string; authorName: string; views: number; published: boolean; }
-interface TeacherDoc extends BaseDoc { name: string; role: "principal" | "vice-principal" | "teacher"; designation: string; subject: string; image: string | null; bio: string; email: string; phone: string; qualification: string; experience: string; order: number; }
+interface TeacherDoc extends BaseDoc { name: string; role: "principal" | "vice-principal" | "teacher"; designation: string; subject: string; image: string | null; bio: string; email: string; phone: string; qualification: string; experience: string; facebook: string; address: string; order: number; }
 interface GoverningBodyDoc extends BaseDoc { name: string; position: string; image: string | null; isChairman: boolean; order: number; message?: string; }
 interface ContactDoc extends BaseDoc { name: string; email: string; phone: string; subject: string; message: string; status: "new" | "read" | "replied" | "archived"; }
 interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; }
@@ -1692,6 +1692,7 @@ app.post("/api/teachers", requireAdmin, catchAsync(async (req, res) => {
     image: req.body.image || null, bio: sanitizeInput(cleanString(req.body.bio)),
     email: cleanString(req.body.email), phone: cleanString(req.body.phone),
     qualification: cleanString(req.body.qualification), experience: cleanString(req.body.experience),
+    facebook: cleanString(req.body.facebook), address: cleanString(req.body.address),
     order: req.body.order || 999, createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
@@ -1701,7 +1702,11 @@ app.post("/api/teachers", requireAdmin, catchAsync(async (req, res) => {
 
 app.patch("/api/teachers/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await teachersCol();
-  const update = { ...req.body, updatedAt: new Date() }; delete update._id;
+  const allowed = ["name", "slug", "role", "designation", "subject", "image", "bio", "email", "phone", "qualification", "experience", "facebook", "address", "order"];
+  const update: Record<string, any> = { updatedAt: new Date() };
+  for (const key of allowed) {
+    if (req.body[key] !== undefined) update[key] = key === "order" ? Number(req.body[key]) || 999 : key === "image" ? req.body[key] || null : cleanString(req.body[key]);
+  }
   const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Teacher not found", 404);
   await logActivity(req, "teacher.update", "teacher", req.params.id);
@@ -2008,7 +2013,7 @@ app.get("/api/search", catchAsync(async (req, res) => {
   const safeRegex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
   const [tCol, aCol, nCol, eCol] = await Promise.all([teachersCol(), articlesCol(), noticesCol(), eventsCol()]);
   const [teachers, articles, notices, events] = await Promise.all([
-    tCol.find({ $or: [{ name: safeRegex }, { subject: safeRegex }, { bio: safeRegex }] }).limit(10).toArray(),
+    tCol.find({ $or: [{ name: safeRegex }, { subject: safeRegex }, { bio: safeRegex }, { email: safeRegex }, { qualification: safeRegex }, { facebook: safeRegex }, { address: safeRegex }] }).limit(10).toArray(),
     aCol.find({ $or: [{ title: safeRegex }, { content: safeRegex }, { category: safeRegex }] }).limit(10).toArray(),
     nCol.find({ $or: [{ title: safeRegex }, { content: safeRegex }, { category: safeRegex }] }).limit(10).toArray(),
     eCol.find({ $or: [{ title: safeRegex }, { description: safeRegex }, { location: safeRegex }] }).limit(10).toArray(),
