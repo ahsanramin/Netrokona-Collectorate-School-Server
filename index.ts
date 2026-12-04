@@ -3,7 +3,7 @@
  *  ==========================================================================
  *  File: src/index.ts
  *  Architecture: Express + Better Auth + MongoDB + Vercel Serverless
- *  Version: 8.0.0 "Aurum Prime X"
+ *  Version: 8.0.1 "Aurum Prime X"
  *  Institution: Netrokona Collectorate School (EIIN 138346 · est. 2016)
  *  Language: 100% English
  *  Animation Suite: 25 distinct keyframe + interaction animations
@@ -107,7 +107,7 @@ const HERO_SLIDES = [
   "https://i.ibb.co.com/7xsgCQCG/netrokona-collectorate-school-photo-3.jpg",
 ];
 
-const API_VERSION = "8.0.0";
+const API_VERSION = "8.0.1";
 const API_CODENAME = "Aurum Prime X";
 
 
@@ -715,24 +715,77 @@ body:hover::after{opacity:1}
 @keyframes underlineDraw{from{width:0}to{width:26px}}
 
 .theme-toggle{
-  background:var(--panel);border:1px solid var(--border-strong);color:var(--text);
-  padding:11px 20px;border-radius:12px;cursor:pointer;
-  font-weight:600;font-size:0.85rem;
-  display:inline-flex;align-items:center;gap:8px;
-  transition:all .25s ease;box-shadow:var(--shadow-sm);
-  font-family:var(--font-sans);position:relative;overflow:hidden;
+  --toggle-width:176px;
+  position:relative;isolation:isolate;overflow:hidden;
+  width:var(--toggle-width);min-height:58px;padding:6px;
+  display:grid;grid-template-columns:1fr 1fr;align-items:center;
+  border:1px solid color-mix(in srgb,var(--gold-500) 42%,var(--border-strong));
+  border-radius:999px;cursor:pointer;color:var(--text);
+  background:
+    linear-gradient(135deg,rgba(255,255,255,.82),rgba(250,248,245,.48)),
+    linear-gradient(90deg,rgba(201,162,39,.16),rgba(14,124,102,.14));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.9),
+    inset 0 -12px 24px rgba(10,22,40,.06),
+    0 14px 34px -16px rgba(10,22,40,.42),
+    0 0 0 4px rgba(201,162,39,.07);
+  backdrop-filter:blur(18px) saturate(170%);
+  -webkit-backdrop-filter:blur(18px) saturate(170%);
+  font-family:var(--font-sans);
+  transition:transform .35s cubic-bezier(.34,1.56,.64,1),box-shadow .35s ease,border-color .35s ease,background .5s ease;
 }
-.theme-toggle:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-2px);box-shadow:var(--shadow-md)}
+.theme-toggle::before{
+  content:'';position:absolute;inset:1px;border-radius:inherit;z-index:-2;
+  background:linear-gradient(110deg,transparent 15%,rgba(255,255,255,.72) 42%,transparent 68%);
+  transform:translateX(-120%);transition:transform .8s cubic-bezier(.16,1,.3,1);
+}
+.theme-toggle::after{
+  content:'';position:absolute;inset:-40% -20%;z-index:-3;opacity:.55;
+  background:conic-gradient(from 120deg,transparent,rgba(201,162,39,.28),transparent,rgba(31,188,155,.22),transparent);
+  animation:toggleAura 7s linear infinite;
+}
+@keyframes toggleAura{to{transform:rotate(360deg)}}
+.theme-toggle:hover{transform:translateY(-3px) scale(1.015);border-color:var(--gold-500);box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 20px 42px -18px rgba(10,22,40,.5),0 0 0 6px rgba(201,162,39,.1)}
+.theme-toggle:hover::before{transform:translateX(120%)}
+.theme-toggle:active{transform:translateY(-1px) scale(.985)}
+.theme-toggle-thumb{
+  position:absolute;z-index:0;top:6px;left:6px;width:calc(50% - 6px);height:calc(100% - 12px);
+  border-radius:999px;
+  background:linear-gradient(135deg,#FFF7D6 0%,var(--gold-400) 42%,var(--gold-500) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),inset 0 -10px 18px rgba(169,135,20,.28),0 10px 24px -10px rgba(201,162,39,.85);
+  transition:transform .55s cubic-bezier(.34,1.4,.64,1),background .5s ease,box-shadow .5s ease;
+}
+.dark .theme-toggle{
+  color:#F4F1E8;border-color:rgba(221,184,74,.48);
+  background:linear-gradient(135deg,rgba(17,35,64,.92),rgba(5,11,20,.78)),linear-gradient(90deg,rgba(201,162,39,.18),rgba(31,188,155,.16));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -14px 28px rgba(0,0,0,.34),0 18px 42px -18px rgba(0,0,0,.78),0 0 0 4px rgba(31,188,155,.07);
+}
+.dark .theme-toggle-thumb{
+  transform:translateX(100%);
+  background:linear-gradient(135deg,#123B35 0%,var(--emerald-600) 48%,#0A2E3A 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.24),inset 0 -12px 20px rgba(0,0,0,.28),0 12px 28px -10px rgba(31,188,155,.72);
+}
+.theme-option{
+  position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:7px;
+  min-height:44px;padding:0 10px;border-radius:999px;
+  font-size:.76rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--text-muted);transition:color .35s ease,transform .35s ease,text-shadow .35s ease;
+  pointer-events:none;user-select:none;
+}
+.theme-option svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .55s cubic-bezier(.34,1.56,.64,1)}
+.theme-option-light{color:#3B2E05;text-shadow:0 1px 0 rgba(255,255,255,.55)}
+.theme-option-light svg{transform:rotate(0deg) scale(1.08)}
+.dark .theme-option-light{color:#8A93A0;text-shadow:none}
+.dark .theme-option-light svg{transform:rotate(-90deg) scale(.92)}
+.dark .theme-option-dark{color:#EFFFF9;text-shadow:0 0 16px rgba(31,188,155,.65)}
+.dark .theme-option-dark svg{transform:rotate(360deg) scale(1.1)}
+.theme-toggle-stars{position:absolute;inset:0;z-index:0;opacity:0;transition:opacity .5s ease;pointer-events:none}
+.theme-toggle-stars i{position:absolute;width:3px;height:3px;border-radius:50%;background:#FFF3B0;box-shadow:0 0 8px #EED47F;animation:toggleStar 1.8s ease-in-out infinite alternate}
+.theme-toggle-stars i:nth-child(1){left:18%;top:24%}.theme-toggle-stars i:nth-child(2){left:34%;top:68%;animation-delay:.35s}.theme-toggle-stars i:nth-child(3){left:58%;top:20%;animation-delay:.7s}.theme-toggle-stars i:nth-child(4){left:78%;top:64%;animation-delay:1s}.theme-toggle-stars i:nth-child(5){left:90%;top:30%;animation-delay:1.3s}
+@keyframes toggleStar{from{opacity:.25;transform:scale(.65)}to{opacity:1;transform:scale(1.25)}}
+.dark .theme-toggle-stars{opacity:1}
+html.theme-transition body,html.theme-transition .container,html.theme-transition .card,html.theme-transition .list-item,html.theme-transition .header,html.theme-transition .footer,html.theme-transition .meta-strip,html.theme-transition .brand-row{transition:background-color .55s ease,color .55s ease,border-color .55s ease,box-shadow .55s ease !important}
 
-/* [ANIM 6] Status pill + pulse ring */
-.status-pill{
-  display:inline-flex;align-items:center;gap:10px;
-  background:var(--accent-soft);border:1px solid rgba(14,124,102,0.2);
-  padding:10px 22px;border-radius:999px;
-  font-size:0.78rem;font-weight:700;color:var(--accent);
-  margin-bottom:2rem;letter-spacing:0.02em;
-  animation:slideInLeft .7s cubic-bezier(.16,1,.3,1) .3s backwards;
-}
 .dot{
   width:10px;height:10px;background:var(--accent);border-radius:50%;
   box-shadow:0 0 0 0 var(--accent);
@@ -1031,7 +1084,7 @@ a:focus-visible,button:focus-visible,.theme-toggle:focus-visible{outline:3px sol
   .list-item{align-items:flex-start;flex-direction:column;gap:.65rem;padding:1rem}
   .badge{min-width:64px}
   .brand-row{align-items:flex-start;padding:1rem}
-  .theme-toggle{width:100%;justify-content:center}
+  .theme-toggle{width:100%;--toggle-width:100%}
 }
 
 @media(prefers-reduced-motion:reduce){
@@ -1079,6 +1132,28 @@ const ICONS = {
 
 const ANIMATION_JS = `
 (function(){
+  var root=document.documentElement;
+  var toggle=document.getElementById('theme-toggle');
+  function syncToggle(){
+    if(!toggle) return;
+    var isDark=root.classList.contains('dark');
+    toggle.setAttribute('aria-pressed',String(isDark));
+    toggle.setAttribute('aria-label',isDark?'Switch to light theme':'Switch to dark theme');
+    toggle.title=isDark?'Switch to light theme':'Switch to dark theme';
+  }
+  syncToggle();
+  if(toggle){
+    toggle.addEventListener('click',function(){
+      root.classList.add('theme-transition');
+      var isDark=root.classList.toggle('dark');
+      root.dataset.theme=isDark?'dark':'light';
+      try{localStorage.setItem('ncs-server-theme',isDark?'dark':'light');}catch(error){}
+      var meta=document.querySelector('meta[name="theme-color"]');
+      if(meta) meta.setAttribute('content',isDark?'#050B14':'#FAF8F5');
+      syncToggle();
+      window.setTimeout(function(){root.classList.remove('theme-transition');},650);
+    });
+  }
   if(window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
   document.addEventListener('mousemove',function(e){
@@ -1173,7 +1248,18 @@ interface ShellOpts { title: string; subtitle?: string; badge?: string; body: st
 
 function renderShell({ title, subtitle, badge, body, showThemeToggle = true }: ShellOpts): string {
   const themeToggle = showThemeToggle
-    ? `<button class="theme-toggle" onclick="document.documentElement.classList.toggle('dark')" aria-label="Toggle theme">🌓 Toggle Theme</button>`
+    ? `<button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false" title="Switch to dark theme">
+        <span class="theme-toggle-thumb" aria-hidden="true"></span>
+        <span class="theme-toggle-stars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="theme-option theme-option-light" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          Light
+        </span>
+        <span class="theme-option theme-option-dark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          Dark
+        </span>
+      </button>`
     : "";
 
   return `<!DOCTYPE html>
@@ -1192,6 +1278,7 @@ function renderShell({ title, subtitle, badge, body, showThemeToggle = true }: S
   <meta property="og:type" content="website">
   <meta property="og:locale" content="en_US">
   <title>${escapeHtml(title)} · ${escapeHtml(SCHOOL_SHORT)}</title>
+  <script>(function(){try{var saved=localStorage.getItem('ncs-server-theme');var dark=saved?saved==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.classList.toggle('dark',dark);document.documentElement.dataset.theme=dark?'dark':'light';}catch(error){}})();</script>
   <style>${PREMIUM_CSS}</style>
 </head>
 <body>
