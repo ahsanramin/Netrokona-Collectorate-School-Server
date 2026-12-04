@@ -100,8 +100,9 @@ const STATS = {
 const LOGO_URL = "https://i.ibb.co.com/DBVgsGm/LOGO-2.jpg";
 
 const HERO_SLIDES = [
-  "https://i.ibb.co.com/HLwjJ48L/netrakona-collectorate-school.jpg",
-  "https://i.ibb.co.com/HpqZbmx7/Whats-App-Image-2026-12-03-at-21-18-09.jpg",
+  "https://i.ibb.co.com/DH1WDMGb/netrokona-collectorate-school-photo-1.jpg",
+  "https://i.ibb.co.com/hRVHTmz4/netrokona-collectorate-school-photo-2.jpg",
+  "https://i.ibb.co.com/7xsgCQCG/netrokona-collectorate-school-photo-3.jpg",
 ];
 
 const API_VERSION = "7.0.0";
