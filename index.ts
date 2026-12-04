@@ -1,12 +1,13 @@
 /* ==========================================================================
- *  NETROKONA COLLECTORATE SCHOOL — ULTIMATE PREMIUM ENTERPRISE SERVER
+ *  NETROKONA COLLECTORATE SCHOOL — ULTIMATE PREMIUM SAAS-LEVEL ENTERPRISE SERVER
  *  ==========================================================================
  *  File: src/index.ts
  *  Architecture: Express + Better Auth + MongoDB + Vercel Serverless
- *  Version: 7.0.0 "Aurum Prime"
+ *  Version: 8.0.0 "Aurum Prime X"
  *  Institution: Netrokona Collectorate School (EIIN 138346 · est. 2016)
  *  Language: 100% English
  *  Animation Suite: 25 distinct keyframe + interaction animations
+ *  Quality: strict validation, RBAC, audit logs, rate limits, responsive UI
  *  ==========================================================================
  */
 
@@ -21,6 +22,7 @@ import { MongoClient, ObjectId, Db, Collection, Document, Filter } from "mongodb
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
+import { randomUUID } from "node:crypto";
 
 /* ==========================================================================
  * SECTION 1: ENVIRONMENT CONFIGURATION
@@ -105,8 +107,8 @@ const HERO_SLIDES = [
   "https://i.ibb.co.com/7xsgCQCG/netrokona-collectorate-school-photo-3.jpg",
 ];
 
-const API_VERSION = "7.0.0";
-const API_CODENAME = "Aurum Prime";
+const API_VERSION = "8.0.0";
+const API_CODENAME = "Aurum Prime X";
 
 
 /* ==========================================================================
@@ -123,7 +125,7 @@ if (!BETTER_AUTH_SECRET || BETTER_AUTH_SECRET.length < 32) {
  * SECTION 3: TYPE DEFINITIONS
  * ========================================================================== */
 
-interface BaseDoc extends Document { _id: ObjectId; createdAt: Date; updatedAt?: Date; }
+interface BaseDoc extends Document { _id?: ObjectId; createdAt: Date; updatedAt?: Date; }
 interface UserDoc extends BaseDoc { id: string; email: string; emailVerified: boolean; name: string; image?: string | null; role: "admin" | "member"; phone?: string; address?: string; }
 interface NoticeDoc extends BaseDoc { title: string; content: string; category: string; featured: boolean; authorId: string; authorName: string; }
 interface ArticleDoc extends BaseDoc { title: string; slug: string; excerpt: string; content: string; coverImage: string | null; category: string; authorId: string; authorName: string; views: number; published: boolean; }
@@ -133,7 +135,7 @@ interface ContactDoc extends BaseDoc { name: string; email: string; phone: strin
 interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; }
 interface NotificationDoc extends BaseDoc { title: string; message: string; type: "info" | "success" | "warning" | "error"; read: boolean; readAt?: Date; }
 interface SettingsDoc extends BaseDoc { _id: any; siteName: string; tagline: string; address: string; phone: string; email: string; facebook: string; youtube: string; twitter: string; instagram: string; }
-interface GalleryDoc extends BaseDoc { title: string; image: string; caption: string; category: string; }
+interface GalleryDoc extends BaseDoc { title: string; image: string | null; caption: string; category: string; }
 interface EventDoc extends BaseDoc { title: string; date: string; time: string; location: string; description: string; image: string | null; category: string; }
 interface AchievementDoc extends BaseDoc { title: string; description: string; year: string; image: string | null; category: string; }
 interface ActivityDoc extends BaseDoc { action: string; entity: string; entityId: string | null; details: Record<string, any>; actorId: string | null; actorName: string; actorEmail: string | null; ip: string | null; userAgent: string | null; }
@@ -157,11 +159,29 @@ async function getDB(): Promise<Db> {
     await client.connect();
     mongoClient = client;
     database = client.db(DB_NAME);
+    await ensureIndexes(database).catch((error) => console.warn("Index setup skipped:", (error as Error).message));
     console.log(`✅ MongoDB connected → ${DB_NAME}`);
     return database;
   })();
   try { return await connectionPromise; }
   catch (err) { connectionPromise = null; console.error("❌ MongoDB connection failed:", (err as Error).message); throw err; }
+}
+
+async function ensureIndexes(db: Db): Promise<void> {
+  await Promise.allSettled([
+    db.collection("user").createIndex({ email: 1 }, { unique: true }),
+    db.collection("notices").createIndex({ featured: -1, createdAt: -1 }),
+    db.collection("articles").createIndex({ slug: 1 }, { unique: true, sparse: true }),
+    db.collection("articles").createIndex({ published: 1, createdAt: -1 }),
+    db.collection("teachers").createIndex({ role: 1, order: 1 }),
+    db.collection("governingBody").createIndex({ isChairman: -1, order: 1 }),
+    db.collection("gallery").createIndex({ createdAt: -1 }),
+    db.collection("events").createIndex({ date: 1 }),
+    db.collection("contacts").createIndex({ status: 1, createdAt: -1 }),
+    db.collection("admissions").createIndex({ status: 1, createdAt: -1 }),
+    db.collection("notifications").createIndex({ read: 1, createdAt: -1 }),
+    db.collection("activityLog").createIndex({ createdAt: -1 }),
+  ]);
 }
 
 /* ==========================================================================
@@ -230,10 +250,60 @@ const slugify = (text: string): string =>
 const truncate = (text: string, maxLen: number = 150): string => text.length > maxLen ? text.substring(0, maxLen) + "..." : text;
 const getPagination = (pageStr?: string, limitStr?: string) => {
   const page = Math.max(1, parseInt(pageStr || "1", 10) || 1);
-  const limit = Math.min(100, Math.max(1, parseInt(limitStr || "20", 10) || 20));
+  const limit = Math.min(500, Math.max(1, parseInt(limitStr || "20", 10) || 20));
   return { page, limit, skip: (page - 1) * limit };
 };
-const generateRequestId = (): string => Math.random().toString(36).substring(2, 10);
+const generateRequestId = (): string => randomUUID();
+
+const isRecord = (value: unknown): value is Record<string, any> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const assertBody = (body: unknown): Record<string, any> => {
+  if (!isRecord(body)) throw new AppError("Request body must be a JSON object.", 400);
+  return body;
+};
+const boundedString = (value: unknown, field: string, maxLength: number, fallback = ""): string => {
+  const cleaned = sanitizeInput(cleanString(value, fallback));
+  if (cleaned.length > maxLength) throw new AppError(`${field} must be ${maxLength} characters or fewer.`, 400);
+  return cleaned;
+};
+const optionalEmail = (value: unknown, field = "Email"): string => {
+  const email = cleanString(value).toLowerCase();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AppError(`${field} is invalid.`, 400);
+  return email;
+};
+const optionalUrl = (value: unknown, field = "URL"): string | null => {
+  const raw = cleanString(value);
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("protocol");
+    return parsed.toString();
+  } catch { throw new AppError(`${field} must be a valid http or https URL.`, 400); }
+};
+const enumValue = <T extends string>(value: unknown, allowed: readonly T[], fallback: T, field: string): T => {
+  const cleaned = cleanString(value, fallback) as T;
+  if (!allowed.includes(cleaned)) throw new AppError(`${field} is invalid.`, 400);
+  return cleaned;
+};
+const booleanValue = (value: unknown): boolean => value === true || value === "true" || value === 1 || value === "1";
+const numberValue = (value: unknown, fallback: number, min = -100000, max = 100000): number => {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+};
+const queryString = (value: unknown, maxLength = 120): string => cleanString(Array.isArray(value) ? value[0] : value).slice(0, maxLength);
+const assertDeleted = (deletedCount: number, label: string): void => {
+  if (deletedCount === 0) throw new AppError(`${label} not found`, 404);
+};
+async function uniqueArticleSlug(col: Collection<ArticleDoc>, title: string, excludeId?: ObjectId): Promise<string> {
+  const base = slugify(title) || "article";
+  let candidate = base;
+  let suffix = 2;
+  while (await col.findOne({ slug: candidate, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })) {
+    candidate = `${base}-${suffix++}`;
+  }
+  return candidate;
+}
 
 /* ==========================================================================
  * SECTION 8: ACTIVITY LOGGING & NOTIFICATIONS
@@ -308,9 +378,10 @@ async function sendVerificationEmail(user: { name?: string | null; email: string
  * SECTION 10: BETTER AUTH FACTORY & ADMIN SEEDER
  * ========================================================================== */
 
-type AuthInstance = ReturnType<typeof betterAuth>;
+type AuthInstance = ReturnType<typeof betterAuth<any>>;
 let authInstance: AuthInstance | null = null;
 let authPromise: Promise<AuthInstance> | null = null;
+let seedingAdminAccount = false;
 
 async function ensureAdminAccount(auth: AuthInstance) {
   if (!ADMIN_EMAIL || !ADMIN_PASSWORD) { console.log("ℹ️ ADMIN_EMAIL or ADMIN_PASSWORD not set. Skipping admin seed."); return; }
@@ -319,7 +390,12 @@ async function ensureAdminAccount(auth: AuthInstance) {
     const existingUser = await db.collection("user").findOne({ email: ADMIN_EMAIL });
     if (!existingUser) {
       console.log(`⏳ Admin account not found. Creating for ${ADMIN_EMAIL}...`);
-      await auth.api.signUpEmail({ body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: ADMIN_NAME } });
+      seedingAdminAccount = true;
+      try {
+        await auth.api.signUpEmail({ body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: ADMIN_NAME } });
+      } finally {
+        seedingAdminAccount = false;
+      }
       console.log(`✅ Admin account created successfully with email/password.`);
     } else {
       console.log(`✅ Admin account already exists. Skipping creation.`);
@@ -352,7 +428,7 @@ function getAuth(): Promise<AuthInstance> {
           user: { create: { after: async (user: any) => {
             try {
               const db = await getDB();
-              const isAdminEmail = ADMIN_EMAIL && user.email === ADMIN_EMAIL;
+              const isAdminEmail = seedingAdminAccount && ADMIN_EMAIL && user.email === ADMIN_EMAIL;
               await db.collection("user").updateOne({ email: user.email }, { $set: { role: isAdminEmail ? "admin" : "member", emailVerified: true } });
               if (isAdminEmail) console.log(`👑 Auto-promoted and verified admin: ${user.email}`);
               else console.log(`✅ Auto-verified new user: ${user.email}`);
@@ -379,7 +455,22 @@ function getAuth(): Promise<AuthInstance> {
 
 const app = express();
 if (IS_PRODUCTION) app.set("trust proxy", 1);
-app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" }, contentSecurityPolicy: false }));
+app.disable("x-powered-by");
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      baseUri: ["'self'"],
+      frameAncestors: ["'none'"],
+      imgSrc: ["'self'", "data:", "https:"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      connectSrc: ["'self'"],
+    },
+  },
+}));
 
 const allowedOrigins = new Set([CLIENT_URL, "https://netrokona-collectorate-school.vercel.app", "http://localhost:3000", "http://127.0.0.1:3000"]);
 
@@ -401,17 +492,20 @@ app.use((req, res, next) => {
   (req as any).requestId = generateRequestId();
   res.setHeader("X-Request-ID", (req as any).requestId);
   res.setHeader("X-API-Version", API_VERSION);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (req.path.startsWith("/api")) res.setHeader("Cache-Control", "no-store");
   next();
 });
 
 app.use("/api", rateLimit({ windowMs: 15 * 60 * 1000, max: 2000, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many requests" } }));
 
 app.all("/api/auth/*", (req, res, next) => {
-  getAuth().then((auth) => toNodeHandler(auth)(req, res, next)).catch(next);
+  getAuth().then((auth) => toNodeHandler(auth)(req, res)).catch(next);
 });
 
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true, limit: "2mb", parameterLimit: 200 }));
 
 /* ==========================================================================
  * SECTION 12: FILE UPLOAD
@@ -437,6 +531,7 @@ declare global {
 }
 
 app.use("/api", catchAsync(async (req, _res, next) => {
+  if (!req.headers.cookie && !req.headers.authorization) return next();
   try {
     const auth = await getAuth();
     const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
@@ -916,6 +1011,29 @@ body:hover::after{opacity:1}
   .meta-strip{flex-direction:column;gap:0.75rem}
 }
 
+
+html{color-scheme:light dark;scroll-behavior:smooth}
+body{overflow-wrap:break-word}
+a,button{-webkit-tap-highlight-color:transparent}
+a:focus-visible,button:focus-visible,.theme-toggle:focus-visible{outline:3px solid var(--gold-500);outline-offset:3px;border-radius:10px}
+.list-title{overflow-wrap:anywhere}
+.meta-strip-item{min-width:0}
+.meta-strip-item span{min-width:0;overflow-wrap:anywhere}
+@media(max-width:480px){
+  body{padding:.65rem}
+  .container{padding:1.35rem 1rem;border-radius:1.25rem}
+  .header{gap:1rem}
+  .header-left{align-items:flex-start}
+  .logo{width:52px;height:52px}
+  .header-text h1{font-size:1.28rem;line-height:1.15}
+  .hero-title{font-size:2rem;line-height:1.08}
+  .hero-desc{font-size:1rem}
+  .list-item{align-items:flex-start;flex-direction:column;gap:.65rem;padding:1rem}
+  .badge{min-width:64px}
+  .brand-row{align-items:flex-start;padding:1rem}
+  .theme-toggle{width:100%;justify-content:center}
+}
+
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{
     animation-duration:0.01ms !important;
@@ -1078,9 +1196,9 @@ function renderShell({ title, subtitle, badge, body, showThemeToggle = true }: S
 </head>
 <body>
   <div class="progress-bar"></div>
-  <div class="orb orb-1"></div>
-  <div class="orb orb-2"></div>
-  <div class="orb orb-3"></div>
+  <div class="orb orb-1" aria-hidden="true"></div>
+  <div class="orb orb-2" aria-hidden="true"></div>
+  <div class="orb orb-3" aria-hidden="true"></div>
   <div class="container">
     <header class="header">
       <div class="header-left">
@@ -1092,8 +1210,8 @@ function renderShell({ title, subtitle, badge, body, showThemeToggle = true }: S
       </div>
       ${themeToggle}
     </header>
-    ${badge ? `<div class="status-pill"><div class="dot success"></div>${escapeHtml(badge)}</div>` : ""}
-    ${body}
+    ${badge ? `<div class="status-pill" role="status" aria-live="polite"><div class="dot success"></div>${escapeHtml(badge)}</div>` : ""}
+    <main>${body}</main>
     <footer class="footer">
       <div class="footer-brand">
         <span class="footer-brand-dot"></span>
@@ -1122,7 +1240,7 @@ app.get("/", (_req, res) => {
   const body = `
     <div class="eyebrow">Enterprise API · District Administration Portal</div>
     <h2 class="hero-title">
-      Welcome back, <span class="highlight">${escapeHtml(ADMIN_NAME.split(" ")[0] || "Admin")}</span> <span data-wave>👋</span><br>
+      Welcome to the <span class="highlight">premium school platform</span><br>
       Your school server is <span class="highlight">running beautifully</span>.
     </h2>
     <p class="hero-desc">
@@ -1158,7 +1276,7 @@ app.get("/", (_req, res) => {
       </div>
       <div class="card">
         <div class="card-label"><span class="card-label-icon">${ICONS.server}</span> Platform</div>
-        <div class="card-val">${IS_VERCEL ? "Vercel Edge" : "Node.js"}</div>
+        <div class="card-val">${IS_VERCEL ? "Vercel Serverless" : "Node.js"}</div>
         <div class="card-sub">Deployment target</div>
       </div>
       <div class="card">
@@ -1213,7 +1331,7 @@ app.get("/", (_req, res) => {
   res.send(renderShell({
     title: "Enterprise Server",
     subtitle: `${SCHOOL_TAGLINE} · EIIN ${SCHOOL_EIIN}`,
-    badge: "All Systems Operational",
+    badge: "API Online",
     body,
   }));
 });
@@ -1317,11 +1435,6 @@ app.get("/api/health", catchAsync(async (req, res) => {
  * SECTION 20: AUTH UTILITY
  * ========================================================================== */
 
-app.get("/api/auth/verify-all", catchAsync(async (_req, res) => {
-  const db = await getDB();
-  const result = await db.collection("user").updateMany({}, { $set: { emailVerified: true } });
-  ok(res, { message: `Verified ${result.modifiedCount} users successfully. You can now log in with Google.` });
-}));
 
 /* ==========================================================================
  * SECTION 21: HOMEPAGE AGGREGATE
@@ -1333,9 +1446,9 @@ app.get("/api/home", catchAsync(async (_req, res) => {
     tCol.findOne({ role: "principal" }), tCol.findOne({ role: "vice-principal" }),
     gCol.findOne({ isChairman: true }),
     tCol.find({ role: "teacher" }).sort({ order: 1 }).toArray(),
-    aCol.find({}).sort({ createdAt: -1 }).limit(3).toArray(),
+    aCol.find({ published: { $ne: false } }).sort({ createdAt: -1 }).limit(3).toArray(),
     nCol.find({}).sort({ featured: -1, createdAt: -1 }).limit(4).toArray(),
-    eCol.find({}).sort({ date: 1 }).limit(3).toArray(),
+    eCol.find({ date: { $gte: new Date().toISOString().slice(0, 10) } }).sort({ date: 1 }).limit(3).toArray(),
   ]);
   ok(res, {
     school: { name: SCHOOL_NAME, short: SCHOOL_SHORT, tagline: SCHOOL_TAGLINE, motto: SCHOOL_MOTTO, eiin: SCHOOL_EIIN, established: SCHOOL_ESTABLISHED, address: SCHOOL_ADDRESS, phone: SCHOOL_PHONE, email: SCHOOL_EMAIL, facebook: SCHOOL_FACEBOOK, stats: STATS },
@@ -1379,6 +1492,7 @@ app.get("/api/docs", (_req, res) => {
     { method: "DELETE", path: "/api/governing-body/:id", desc: "Remove member (admin)" },
     { method: "GET", path: "/api/gallery", desc: "List gallery" },
     { method: "POST", path: "/api/gallery", desc: "Add image (admin)" },
+    { method: "PATCH", path: "/api/gallery/:id", desc: "Update image (admin)" },
     { method: "DELETE", path: "/api/gallery/:id", desc: "Delete image (admin)" },
     { method: "GET", path: "/api/events", desc: "List events" },
     { method: "POST", path: "/api/events", desc: "Create event (admin)" },
@@ -1417,7 +1531,7 @@ app.get("/api/docs", (_req, res) => {
     </h2>
     <p class="hero-desc">
       The complete programmatic surface of the ${escapeHtml(SCHOOL_SHORT)} platform.
-      All endpoints are versioned, rate-limited, and audit-logged.
+      Endpoints use consistent JSON responses, validation, rate limits, and audit logging for administrative changes.
     </p>
 
     <div class="grid">
@@ -1455,7 +1569,7 @@ app.get("/api/docs", (_req, res) => {
   res.send(renderShell({
     title: "API Documentation",
     subtitle: `${endpoints.length} Endpoints · v${API_VERSION}`,
-    badge: "All Systems Operational",
+    badge: "API Documentation",
     body,
   }));
 });
@@ -1474,13 +1588,27 @@ app.get("/api/config/auth", catchAsync(async (_req, res) => {
   });
 }));
 
-app.get("/api/stats", catchAsync(async (_req, res) => {
-  const [aCol, nCol, tCol, adCol, cCol, gCol, eCol, achCol, uCol] = await Promise.all([articlesCol(), noticesCol(), teachersCol(), admissionsCol(), contactsCol(), galleryCol(), eventsCol(), achievementsCol(), usersCol()]);
-  const [articlesCount, noticesCount, teachersCount, pendingAdmissions, unreadMessages, galleryCount, eventsCount, achievementsCount, totalUsers] = await Promise.all([
-    aCol.countDocuments(), nCol.countDocuments(), tCol.countDocuments(),
-    adCol.countDocuments({ status: "pending" }), cCol.countDocuments({ status: "new" }),
-    gCol.countDocuments(), eCol.countDocuments(), achCol.countDocuments(), uCol.countDocuments(),
+app.get("/api/stats", catchAsync(async (req, res) => {
+  const [aCol, nCol, tCol, gCol, eCol, achCol] = await Promise.all([articlesCol(), noticesCol(), teachersCol(), galleryCol(), eventsCol(), achievementsCol()]);
+  const [articlesCount, noticesCount, teachersCount, galleryCount, eventsCount, achievementsCount] = await Promise.all([
+    aCol.countDocuments({ published: { $ne: false } }), nCol.countDocuments(), tCol.countDocuments(),
+    gCol.countDocuments(), eCol.countDocuments(), achCol.countDocuments(),
   ]);
+  let pendingAdmissions: number | null = null;
+  let unreadMessages: number | null = null;
+  let totalUsers: number | null = null;
+  if (req.user?.email) {
+    const uCol = await usersCol();
+    const dbUser = await uCol.findOne({ email: req.user.email });
+    if (dbUser?.role === "admin") {
+      const [adCol, cCol] = await Promise.all([admissionsCol(), contactsCol()]);
+      [pendingAdmissions, unreadMessages, totalUsers] = await Promise.all([
+        adCol.countDocuments({ status: "pending" }),
+        cCol.countDocuments({ status: "new" }),
+        uCol.countDocuments(),
+      ]);
+    }
+  }
   ok(res, {
     students: STATS.students, teachers: STATS.teachers,
     classrooms: STATS.classrooms, years: STATS.years,
@@ -1507,7 +1635,18 @@ app.get("/api/settings", catchAsync(async (_req, res) => {
 
 app.put("/api/settings", requireAdmin, catchAsync(async (req, res) => {
   const col = await settingsCol();
-  const { _id, ...update } = req.body;
+  const body = assertBody(req.body);
+  const update = {
+    siteName: boundedString(body.siteName, "Site name", 160, SCHOOL_NAME),
+    tagline: boundedString(body.tagline, "Tagline", 240, SCHOOL_TAGLINE),
+    address: boundedString(body.address, "Address", 500, SCHOOL_ADDRESS),
+    phone: boundedString(body.phone, "Phone", 60, SCHOOL_PHONE),
+    email: optionalEmail(body.email || SCHOOL_EMAIL),
+    facebook: optionalUrl(body.facebook, "Facebook URL") || "",
+    youtube: optionalUrl(body.youtube, "YouTube URL") || "",
+    twitter: optionalUrl(body.twitter, "Twitter URL") || "",
+    instagram: optionalUrl(body.instagram, "Instagram URL") || "",
+  };
   await col.updateOne({ _id: "global_settings" as any }, { $set: { ...update, updatedAt: new Date() } }, { upsert: true });
   await logActivity(req, "settings.update", "settings");
   msg(res, "Settings updated");
@@ -1531,7 +1670,8 @@ app.get("/api/users", requireAdmin, catchAsync(async (req, res) => {
 
 app.post("/api/users/:id/make-admin", requireAdmin, catchAsync(async (req, res) => {
   const col = await usersCol();
-  await col.updateOne({ _id: parseId(req.params.id) }, { $set: { role: "admin" } });
+  const result = await col.updateOne({ _id: parseId(req.params.id) }, { $set: { role: "admin", updatedAt: new Date() } });
+  if (result.matchedCount === 0) throw new AppError("User not found", 404);
   await logActivity(req, "user.promote", "user", req.params.id);
   msg(res, "User promoted to admin");
 }));
@@ -1541,7 +1681,7 @@ app.post("/api/users/:id/make-member", requireAdmin, catchAsync(async (req, res)
   const target = await col.findOne({ _id: parseId(req.params.id) });
   if (!target) throw new AppError("User not found", 404);
   if (target.email === req.user!.email) throw new AppError("Cannot demote yourself", 400);
-  await col.updateOne({ _id: parseId(req.params.id) }, { $set: { role: "member" } });
+  await col.updateOne({ _id: parseId(req.params.id) }, { $set: { role: "member", updatedAt: new Date() } });
   await logActivity(req, "user.demote", "user", req.params.id);
   msg(res, "User demoted");
 }));
@@ -1551,7 +1691,8 @@ app.delete("/api/users/:id", requireAdmin, catchAsync(async (req, res) => {
   const target = await col.findOne({ _id: parseId(req.params.id) });
   if (!target) throw new AppError("User not found", 404);
   if (target.email === req.user!.email) throw new AppError("Cannot delete yourself", 400);
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "User");
   await logActivity(req, "user.delete", "user", req.params.id);
   msg(res, "User deleted");
 }));
@@ -1564,7 +1705,7 @@ app.get("/api/notices", catchAsync(async (req, res) => {
   const col = await noticesCol();
   const { skip, limit, page } = getPagination(req.query.page as string, req.query.limit as string);
   const filter: Filter<Document> = {};
-  if (req.query.category) filter.category = req.query.category;
+  const category = queryString(req.query.category, 100); if (category) filter.category = category;
   if (req.query.featured === "true") filter.featured = true;
   const total = await col.countDocuments(filter);
   const data = await col.find(filter).sort({ featured: -1, createdAt: -1 }).skip(skip).limit(limit).toArray();
@@ -1593,8 +1734,13 @@ app.post("/api/notices", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.patch("/api/notices/:id", requireAdmin, catchAsync(async (req, res) => {
+  const body = assertBody(req.body);
+  const update: Record<string, any> = { updatedAt: new Date() };
+  if (body.title !== undefined) update.title = boundedString(body.title, "Title", 240);
+  if (body.content !== undefined) update.content = boundedString(body.content, "Content", 50000);
+  if (body.category !== undefined) update.category = boundedString(body.category, "Category", 100, "General");
+  if (body.featured !== undefined) update.featured = booleanValue(body.featured);
   const col = await noticesCol();
-  const update = { ...req.body, updatedAt: new Date() }; delete update._id;
   const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Notice not found", 404);
   await logActivity(req, "notice.update", "notice", req.params.id);
@@ -1603,7 +1749,8 @@ app.patch("/api/notices/:id", requireAdmin, catchAsync(async (req, res) => {
 
 app.delete("/api/notices/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await noticesCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Notice");
   await logActivity(req, "notice.delete", "notice", req.params.id);
   msg(res, "Notice deleted");
 }));
@@ -1611,25 +1758,25 @@ app.delete("/api/notices/:id", requireAdmin, catchAsync(async (req, res) => {
 app.get("/api/articles", catchAsync(async (req, res) => {
   const col = await articlesCol();
   const { skip, limit, page } = getPagination(req.query.page as string, req.query.limit as string);
-  const filter: Filter<Document> = {};
-  if (req.query.category) filter.category = req.query.category;
+  const filter: Filter<Document> = req.user?.role === "admin" ? {} : { published: { $ne: false } };
+  const category = queryString(req.query.category, 100); if (category) filter.category = category;
   const total = await col.countDocuments(filter);
   const data = await col.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray();
   paginated(res, data, page, limit, total);
 }));
 
-app.get("/api/articles/:id", catchAsync(async (req, res) => {
+app.get("/api/articles/slug/:slug", catchAsync(async (req, res) => {
   const col = await articlesCol();
-  const doc = await col.findOne({ _id: parseId(req.params.id) });
+  const doc = await col.findOne({ slug: queryString(req.params.slug, 160), published: { $ne: false } });
   if (!doc) throw new AppError("Article not found", 404);
+  await col.updateOne({ _id: doc._id }, { $inc: { views: 1 } });
   ok(res, doc);
 }));
 
-app.get("/api/articles/slug/:slug", catchAsync(async (req, res) => {
+app.get("/api/articles/:id", catchAsync(async (req, res) => {
   const col = await articlesCol();
-  const doc = await col.findOne({ slug: req.params.slug });
+  const doc = await col.findOne({ _id: parseId(req.params.id), ...(req.user?.role === "admin" ? {} : { published: { $ne: false } }) });
   if (!doc) throw new AppError("Article not found", 404);
-  await col.updateOne({ _id: doc._id }, { $inc: { views: 1 } });
   ok(res, doc);
 }));
 
@@ -1638,11 +1785,11 @@ app.post("/api/articles", requireAdmin, catchAsync(async (req, res) => {
   const col = await articlesCol();
   const content = cleanString(req.body.content);
   const doc = {
-    title: cleanString(req.body.title), slug: slugify(req.body.title), excerpt: truncate(content, 150),
-    content: sanitizeInput(content), coverImage: req.body.coverImage || null,
+    title: cleanString(req.body.title), slug: await uniqueArticleSlug(col, cleanString(req.body.title)), excerpt: boundedString(req.body.excerpt, "Excerpt", 500, truncate(content, 150)),
+    content: sanitizeInput(content), coverImage: optionalUrl(req.body.coverImage, "Cover image URL"),
     category: cleanString(req.body.category, "Education"),
     authorId: req.user!.id, authorName: req.user!.name,
-    views: 0, published: true, createdAt: new Date(), updatedAt: new Date(),
+    views: 0, published: req.body.published === undefined ? true : booleanValue(req.body.published), createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
   await logActivity(req, "article.create", "article", result.insertedId.toString());
@@ -1650,10 +1797,20 @@ app.post("/api/articles", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.patch("/api/articles/:id", requireAdmin, catchAsync(async (req, res) => {
+  const body = assertBody(req.body);
   const col = await articlesCol();
-  const update: any = { ...req.body, updatedAt: new Date() }; delete update._id;
-  if (update.title) update.slug = slugify(update.title);
-  const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
+  const id = parseId(req.params.id);
+  const update: Record<string, any> = { updatedAt: new Date() };
+  if (body.title !== undefined) {
+    update.title = boundedString(body.title, "Title", 240);
+    update.slug = await uniqueArticleSlug(col, update.title, id);
+  }
+  if (body.content !== undefined) update.content = boundedString(body.content, "Content", 100000);
+  if (body.excerpt !== undefined) update.excerpt = boundedString(body.excerpt, "Excerpt", 500);
+  if (body.category !== undefined) update.category = boundedString(body.category, "Category", 100, "Education");
+  if (body.coverImage !== undefined) update.coverImage = optionalUrl(body.coverImage, "Cover image URL");
+  if (body.published !== undefined) update.published = booleanValue(body.published);
+  const result = await col.findOneAndUpdate({ _id: id }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Article not found", 404);
   await logActivity(req, "article.update", "article", req.params.id);
   ok(res, result);
@@ -1661,7 +1818,8 @@ app.patch("/api/articles/:id", requireAdmin, catchAsync(async (req, res) => {
 
 app.delete("/api/articles/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await articlesCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Article");
   await logActivity(req, "article.delete", "article", req.params.id);
   msg(res, "Article deleted");
 }));
@@ -1673,7 +1831,7 @@ app.delete("/api/articles/:id", requireAdmin, catchAsync(async (req, res) => {
 app.get("/api/teachers", catchAsync(async (req, res) => {
   const col = await teachersCol();
   const filter: Filter<Document> = {};
-  if (req.query.role) filter.role = req.query.role;
+  const role = queryString(req.query.role, 40); if (role) filter.role = enumValue(role, ["principal", "vice-principal", "teacher"] as const, "teacher", "Role");
   ok(res, await col.find(filter).sort({ order: 1, createdAt: -1 }).toArray());
 }));
 
@@ -1688,13 +1846,13 @@ app.post("/api/teachers", requireAdmin, catchAsync(async (req, res) => {
   validateRequired(req.body, ["name", "role"]);
   const col = await teachersCol();
   const doc = {
-    name: cleanString(req.body.name), role: cleanString(req.body.role, "teacher"),
+    name: cleanString(req.body.name), role: enumValue(req.body.role, ["principal", "vice-principal", "teacher"] as const, "teacher", "Role"),
     designation: cleanString(req.body.designation, "Teacher"), subject: cleanString(req.body.subject),
-    image: req.body.image || null, bio: sanitizeInput(cleanString(req.body.bio)),
-    email: cleanString(req.body.email), phone: cleanString(req.body.phone),
+    image: optionalUrl(req.body.image, "Teacher image URL"), bio: boundedString(req.body.bio, "Biography", 10000),
+    email: optionalEmail(req.body.email), phone: boundedString(req.body.phone, "Phone", 60),
     qualification: cleanString(req.body.qualification), experience: cleanString(req.body.experience),
     facebook: cleanString(req.body.facebook), address: cleanString(req.body.address),
-    order: req.body.order || 999, createdAt: new Date(), updatedAt: new Date(),
+    order: numberValue(req.body.order, 999, 0, 100000), createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
   await logActivity(req, "teacher.create", "teacher", result.insertedId.toString());
@@ -1706,7 +1864,13 @@ app.patch("/api/teachers/:id", requireAdmin, catchAsync(async (req, res) => {
   const allowed = ["name", "slug", "role", "designation", "subject", "image", "bio", "email", "phone", "qualification", "experience", "facebook", "address", "order"];
   const update: Record<string, any> = { updatedAt: new Date() };
   for (const key of allowed) {
-    if (req.body[key] !== undefined) update[key] = key === "order" ? Number(req.body[key]) || 999 : key === "image" ? req.body[key] || null : cleanString(req.body[key]);
+    if (req.body[key] !== undefined) {
+      update[key] = key === "order" ? numberValue(req.body[key], 999, 0, 100000)
+        : key === "image" ? optionalUrl(req.body[key], "Teacher image URL")
+        : key === "role" ? enumValue(req.body[key], ["principal", "vice-principal", "teacher"] as const, "teacher", "Role")
+        : key === "email" ? optionalEmail(req.body[key])
+        : boundedString(req.body[key], key, key === "bio" ? 10000 : 1000);
+    }
   }
   const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Teacher not found", 404);
@@ -1716,7 +1880,8 @@ app.patch("/api/teachers/:id", requireAdmin, catchAsync(async (req, res) => {
 
 app.delete("/api/teachers/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await teachersCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Teacher");
   await logActivity(req, "teacher.delete", "teacher", req.params.id);
   msg(res, "Teacher deleted");
 }));
@@ -1739,8 +1904,8 @@ app.post("/api/governing-body", requireAdmin, catchAsync(async (req, res) => {
   if (req.body.isChairman) await col.updateMany({}, { $set: { isChairman: false } });
   const doc = {
     name: cleanString(req.body.name), position: cleanString(req.body.position),
-    image: req.body.image || null, isChairman: !!req.body.isChairman,
-    order: req.body.order || 999, message: sanitizeInput(cleanString(req.body.message)),
+    image: optionalUrl(req.body.image, "Member image URL"), isChairman: booleanValue(req.body.isChairman),
+    order: numberValue(req.body.order, 999, 0, 100000), message: boundedString(req.body.message, "Message", 20000),
     createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
@@ -1749,11 +1914,18 @@ app.post("/api/governing-body", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.patch("/api/governing-body/:id", requireAdmin, catchAsync(async (req, res) => {
+  const body = assertBody(req.body);
   const col = await governingCol();
-  const update: any = { ...req.body, updatedAt: new Date() }; delete update._id;
-  if (update.message !== undefined) update.message = sanitizeInput(cleanString(update.message));
-  if (req.body.isChairman) await col.updateMany({ _id: { $ne: parseId(req.params.id) } }, { $set: { isChairman: false } });
-  const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
+  const id = parseId(req.params.id);
+  const update: Record<string, any> = { updatedAt: new Date() };
+  if (body.name !== undefined) update.name = boundedString(body.name, "Name", 200);
+  if (body.position !== undefined) update.position = boundedString(body.position, "Position", 240);
+  if (body.image !== undefined) update.image = optionalUrl(body.image, "Member image URL");
+  if (body.isChairman !== undefined) update.isChairman = booleanValue(body.isChairman);
+  if (body.order !== undefined) update.order = numberValue(body.order, 999, 0, 100000);
+  if (body.message !== undefined) update.message = boundedString(body.message, "Message", 20000);
+  if (update.isChairman) await col.updateMany({ _id: { $ne: id } }, { $set: { isChairman: false } });
+  const result = await col.findOneAndUpdate({ _id: id }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Member not found", 404);
   await logActivity(req, "governingBody.update", "governingBody", req.params.id);
   ok(res, result);
@@ -1761,7 +1933,8 @@ app.patch("/api/governing-body/:id", requireAdmin, catchAsync(async (req, res) =
 
 app.delete("/api/governing-body/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await governingCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Member");
   await logActivity(req, "governingBody.delete", "governingBody", req.params.id);
   msg(res, "Member removed");
 }));
@@ -1778,18 +1951,33 @@ app.post("/api/gallery", requireAdmin, catchAsync(async (req, res) => {
   validateRequired(req.body, ["image"]);
   const col = await galleryCol();
   const doc = {
-    title: cleanString(req.body.title, "Untitled"), image: req.body.image,
-    caption: cleanString(req.body.caption), category: cleanString(req.body.category, "General"),
-    createdAt: new Date(),
+    title: boundedString(req.body.title, "Title", 240, "Untitled"), image: optionalUrl(req.body.image, "Gallery image URL"),
+    caption: boundedString(req.body.caption, "Caption", 1000), category: boundedString(req.body.category, "Category", 100, "General"),
+    createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
   await logActivity(req, "gallery.create", "gallery", result.insertedId.toString());
   ok(res, { _id: result.insertedId, ...doc }, 201);
 }));
 
+app.patch("/api/gallery/:id", requireAdmin, catchAsync(async (req, res) => {
+  const body = assertBody(req.body);
+  const update: Record<string, any> = { updatedAt: new Date() };
+  if (body.title !== undefined) update.title = boundedString(body.title, "Title", 240, "Untitled");
+  if (body.image !== undefined) update.image = optionalUrl(body.image, "Gallery image URL");
+  if (body.caption !== undefined) update.caption = boundedString(body.caption, "Caption", 1000);
+  if (body.category !== undefined) update.category = boundedString(body.category, "Category", 100, "General");
+  const col = await galleryCol();
+  const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
+  if (!result) throw new AppError("Image not found", 404);
+  await logActivity(req, "gallery.update", "gallery", req.params.id);
+  ok(res, result);
+}));
+
 app.delete("/api/gallery/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await galleryCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Image");
   await logActivity(req, "gallery.delete", "gallery", req.params.id);
   msg(res, "Image deleted");
 }));
@@ -1813,7 +2001,7 @@ app.post("/api/events", requireAdmin, catchAsync(async (req, res) => {
     title: cleanString(req.body.title), date: cleanString(req.body.date),
     time: cleanString(req.body.time), location: cleanString(req.body.location),
     description: sanitizeInput(cleanString(req.body.description)),
-    image: req.body.image || null, category: cleanString(req.body.category, "General"),
+    image: optionalUrl(req.body.image, "Event image URL"), category: boundedString(req.body.category, "Category", 100, "General"),
     createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
@@ -1822,8 +2010,13 @@ app.post("/api/events", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.patch("/api/events/:id", requireAdmin, catchAsync(async (req, res) => {
+  const body = assertBody(req.body);
+  const update: Record<string, any> = { updatedAt: new Date() };
+  for (const key of ["title", "date", "time", "location", "description", "category"] as const) {
+    if (body[key] !== undefined) update[key] = boundedString(body[key], key, key === "description" ? 20000 : 500);
+  }
+  if (body.image !== undefined) update.image = optionalUrl(body.image, "Event image URL");
   const col = await eventsCol();
-  const update = { ...req.body, updatedAt: new Date() }; delete update._id;
   const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Event not found", 404);
   await logActivity(req, "event.update", "event", req.params.id);
@@ -1832,7 +2025,8 @@ app.patch("/api/events/:id", requireAdmin, catchAsync(async (req, res) => {
 
 app.delete("/api/events/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await eventsCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Event");
   await logActivity(req, "event.delete", "event", req.params.id);
   msg(res, "Event deleted");
 }));
@@ -1858,7 +2052,7 @@ app.post("/api/achievements", requireAdmin, catchAsync(async (req, res) => {
   const doc = {
     title: cleanString(req.body.title), description: sanitizeInput(cleanString(req.body.description)),
     year: cleanString(req.body.year, new Date().getFullYear().toString()),
-    image: req.body.image || null, category: cleanString(req.body.category, "General"),
+    image: optionalUrl(req.body.image, "Achievement image URL"), category: boundedString(req.body.category, "Category", 100, "General"),
     createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
@@ -1867,16 +2061,23 @@ app.post("/api/achievements", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.patch("/api/achievements/:id", requireAdmin, catchAsync(async (req, res) => {
+  const body = assertBody(req.body);
+  const update: Record<string, any> = { updatedAt: new Date() };
+  for (const key of ["title", "description", "year", "category"] as const) {
+    if (body[key] !== undefined) update[key] = boundedString(body[key], key, key === "description" ? 20000 : 500);
+  }
+  if (body.image !== undefined) update.image = optionalUrl(body.image, "Achievement image URL");
   const col = await achievementsCol();
-  const update = { ...req.body, updatedAt: new Date() }; delete update._id;
   const result = await col.findOneAndUpdate({ _id: parseId(req.params.id) }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Achievement not found", 404);
+  await logActivity(req, "achievement.update", "achievement", req.params.id);
   ok(res, result);
 }));
 
 app.delete("/api/achievements/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await achievementsCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Achievement");
   await logActivity(req, "achievement.delete", "achievement", req.params.id);
   msg(res, "Achievement deleted");
 }));
@@ -1885,14 +2086,16 @@ app.delete("/api/achievements/:id", requireAdmin, catchAsync(async (req, res) =>
  * SECTION 27: CONTACTS, ADMISSIONS, NOTIFICATIONS, ACTIVITY
  * ========================================================================== */
 
-app.post("/api/contacts", catchAsync(async (req, res) => {
+const publicFormLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many submissions. Please try again later." } });
+
+app.post("/api/contacts", publicFormLimiter, catchAsync(async (req, res) => {
   validateRequired(req.body, ["name", "email", "message"]);
   const col = await contactsCol();
   const doc = {
-    name: cleanString(req.body.name), email: cleanString(req.body.email),
-    phone: cleanString(req.body.phone), subject: cleanString(req.body.subject),
-    message: sanitizeInput(cleanString(req.body.message)),
-    status: "new", createdAt: new Date(), updatedAt: new Date(),
+    name: boundedString(req.body.name, "Name", 200), email: optionalEmail(req.body.email),
+    phone: boundedString(req.body.phone, "Phone", 60), subject: boundedString(req.body.subject, "Subject", 240),
+    message: boundedString(req.body.message, "Message", 10000),
+    status: "new" as const, createdAt: new Date(), updatedAt: new Date(),
   };
   await col.insertOne(doc);
   await createNotification("New Contact Message", `${doc.name} sent a message.`);
@@ -1903,7 +2106,7 @@ app.get("/api/contacts", requireAdmin, catchAsync(async (req, res) => {
   const col = await contactsCol();
   const { skip, limit, page } = getPagination(req.query.page as string, req.query.limit as string);
   const filter: Filter<Document> = {};
-  if (req.query.status) filter.status = req.query.status;
+  const status = queryString(req.query.status, 40); if (status) filter.status = status;
   const total = await col.countDocuments(filter);
   const data = await col.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray();
   paginated(res, data, page, limit, total);
@@ -1911,19 +2114,21 @@ app.get("/api/contacts", requireAdmin, catchAsync(async (req, res) => {
 
 app.patch("/api/contacts/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await contactsCol();
-  const result = await col.updateOne({ _id: parseId(req.params.id) }, { $set: { status: req.body.status, updatedAt: new Date() } });
+  const status = enumValue(req.body.status, ["new", "read", "replied", "archived"] as const, "read", "Status");
+  const result = await col.updateOne({ _id: parseId(req.params.id) }, { $set: { status, updatedAt: new Date() } });
   if (result.matchedCount === 0) throw new AppError("Message not found", 404);
   msg(res, "Status updated");
 }));
 
 app.delete("/api/contacts/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await contactsCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Message");
   await logActivity(req, "contact.delete", "contact", req.params.id);
   msg(res, "Message deleted");
 }));
 
-app.post("/api/admissions", catchAsync(async (req, res) => {
+app.post("/api/admissions", publicFormLimiter, catchAsync(async (req, res) => {
   validateRequired(req.body, [
     "studentName", "fatherName", "motherName", "classApplyingFor", "phone",
     "birthCertificateImage", "previousSchoolCertificateImage",
@@ -1931,16 +2136,16 @@ app.post("/api/admissions", catchAsync(async (req, res) => {
   ]);
   const col = await admissionsCol();
   const doc = {
-    studentName: cleanString(req.body.studentName), fatherName: cleanString(req.body.fatherName),
-    motherName: cleanString(req.body.motherName), birthDate: cleanString(req.body.birthDate),
-    bloodGroup: cleanString(req.body.bloodGroup), classApplyingFor: cleanString(req.body.classApplyingFor),
-    previousClass: cleanString(req.body.previousClass), phone: cleanString(req.body.phone),
-    email: cleanString(req.body.email), currentAddress: cleanString(req.body.currentAddress),
-    permanentAddress: cleanString(req.body.permanentAddress),
-    birthCertificateImage: cleanString(req.body.birthCertificateImage),
-    previousSchoolCertificateImage: cleanString(req.body.previousSchoolCertificateImage),
-    passportPhotosImage: cleanString(req.body.passportPhotosImage),
-    parentNidImage: cleanString(req.body.parentNidImage),
+    studentName: boundedString(req.body.studentName, "Student name", 200), fatherName: boundedString(req.body.fatherName, "Father name", 200),
+    motherName: boundedString(req.body.motherName, "Mother name", 200), birthDate: boundedString(req.body.birthDate, "Birth date", 40),
+    bloodGroup: boundedString(req.body.bloodGroup, "Blood group", 20), classApplyingFor: boundedString(req.body.classApplyingFor, "Class applying for", 80),
+    previousClass: boundedString(req.body.previousClass, "Previous class", 80), phone: boundedString(req.body.phone, "Phone", 60),
+    email: optionalEmail(req.body.email), currentAddress: boundedString(req.body.currentAddress, "Current address", 1000),
+    permanentAddress: boundedString(req.body.permanentAddress, "Permanent address", 1000),
+    birthCertificateImage: optionalUrl(req.body.birthCertificateImage, "Birth certificate image URL") || "",
+    previousSchoolCertificateImage: optionalUrl(req.body.previousSchoolCertificateImage, "Previous school certificate image URL") || "",
+    passportPhotosImage: optionalUrl(req.body.passportPhotosImage, "Passport photo URL") || "",
+    parentNidImage: optionalUrl(req.body.parentNidImage, "Parent NID image URL") || "",
     status: "pending" as const, createdAt: new Date(), updatedAt: new Date(),
   };
   await col.insertOne(doc);
@@ -1951,7 +2156,7 @@ app.post("/api/admissions", catchAsync(async (req, res) => {
 app.get("/api/admissions", requireAdmin, catchAsync(async (req, res) => {
   const col = await admissionsCol();
   const filter: Filter<Document> = {};
-  if (req.query.status) filter.status = req.query.status;
+  const status = queryString(req.query.status, 40); if (status) filter.status = status;
   ok(res, await col.find(filter).sort({ createdAt: -1 }).toArray());
 }));
 
@@ -1973,7 +2178,8 @@ app.patch("/api/admissions/:id", requireAdmin, catchAsync(async (req, res) => {
 
 app.delete("/api/admissions/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await admissionsCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Application");
   await logActivity(req, "admission.delete", "admission", req.params.id);
   msg(res, "Application deleted");
 }));
@@ -1986,13 +2192,15 @@ app.get("/api/notifications", requireAdmin, catchAsync(async (req, res) => {
 
 app.post("/api/notifications/:id/read", requireAdmin, catchAsync(async (req, res) => {
   const col = await notificationsCol();
-  await col.updateOne({ _id: parseId(req.params.id) }, { $set: { read: true, readAt: new Date() } });
+  const result = await col.updateOne({ _id: parseId(req.params.id) }, { $set: { read: true, readAt: new Date() } });
+  if (result.matchedCount === 0) throw new AppError("Notification not found", 404);
   msg(res, "Marked as read");
 }));
 
 app.delete("/api/notifications/:id", requireAdmin, catchAsync(async (req, res) => {
   const col = await notificationsCol();
-  await col.deleteOne({ _id: parseId(req.params.id) });
+  const deleted = await col.deleteOne({ _id: parseId(req.params.id) });
+  assertDeleted(deleted.deletedCount, "Notification");
   msg(res, "Notification deleted");
 }));
 
@@ -2009,13 +2217,13 @@ app.get("/api/activity", requireAdmin, catchAsync(async (req, res) => {
  * ========================================================================== */
 
 app.get("/api/search", catchAsync(async (req, res) => {
-  const q = String(req.query.q || "").trim();
+  const q = queryString(req.query.q, 120);
   if (!q) return ok(res, { teachers: [], articles: [], notices: [], events: [], query: "", counts: { teachers: 0, articles: 0, notices: 0, events: 0 } });
   const safeRegex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
   const [tCol, aCol, nCol, eCol] = await Promise.all([teachersCol(), articlesCol(), noticesCol(), eventsCol()]);
   const [teachers, articles, notices, events] = await Promise.all([
     tCol.find({ $or: [{ name: safeRegex }, { subject: safeRegex }, { bio: safeRegex }, { email: safeRegex }, { qualification: safeRegex }, { facebook: safeRegex }, { address: safeRegex }] }).limit(10).toArray(),
-    aCol.find({ $or: [{ title: safeRegex }, { content: safeRegex }, { category: safeRegex }] }).limit(10).toArray(),
+    aCol.find({ published: { $ne: false }, $or: [{ title: safeRegex }, { content: safeRegex }, { category: safeRegex }] }).limit(10).toArray(),
     nCol.find({ $or: [{ title: safeRegex }, { content: safeRegex }, { category: safeRegex }] }).limit(10).toArray(),
     eCol.find({ $or: [{ title: safeRegex }, { description: safeRegex }, { location: safeRegex }] }).limit(10).toArray(),
   ]);
@@ -2028,7 +2236,8 @@ app.get("/api/export/:collection", requireAdmin, catchAsync(async (req, res) => 
   const name = req.params.collection;
   if (!EXPORTABLE.includes(name)) throw new AppError(`Collection not exportable: ${name}`, 400);
   const db = await getDB();
-  const data = await db.collection(name).find({}).toArray();
+  const data = await db.collection(name).find({}).limit(5000).toArray();
+  await logActivity(req, "data.export", name, undefined, { count: data.length });
   res.setHeader("Content-Disposition", `attachment; filename="${name}-${Date.now()}.json"`);
   res.setHeader("Content-Type", "application/json");
   res.json(data);
@@ -2036,49 +2245,47 @@ app.get("/api/export/:collection", requireAdmin, catchAsync(async (req, res) => 
 
 const publicUploadLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many uploads. Please try again later." } });
 
-app.post("/api/upload/public", publicUploadLimiter, upload.single("image"), catchAsync(async (req, res) => {
-  if (!req.file) throw new AppError("No image file provided. Use field 'image'.", 400);
-  if (!IMGBB_API_KEY) throw new AppError("IMGBB_API_KEY is missing from backend environment.", 503);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45000);
-  try {
-    const form = new FormData();
-    form.append("image", req.file.buffer.toString("base64"));
-    const endpoint = new URL("https://api.imgbb.com/1/upload");
-    endpoint.searchParams.set("key", IMGBB_API_KEY);
-    const imgResponse = await fetch(endpoint, { method: "POST", body: form, signal: controller.signal });
-    const imgData: any = await imgResponse.json().catch(() => null);
-    const imageUrl = imgData?.data?.url;
-    if (!imgResponse.ok || imgData?.success !== true || !imageUrl) {
-      console.error("IMG BB UPLOAD FAILED:", { status: imgResponse.status, response: imgData });
-      throw new AppError(imgData?.error?.message || `ImgBB upload failed. HTTP ${imgResponse.status}`, 502);
-    }
-    const displayUrl = imgData?.data?.display_url || imageUrl;
-    console.log("✅ PUBLIC IMAGE UPLOAD SUCCESS");
-    return res.status(200).json({ success: true, url: imageUrl, data: { url: imageUrl, displayUrl } });
-  } catch (error: any) {
-    if (error instanceof AppError) throw error;
-    console.error("PUBLIC UPLOAD ERROR:", error);
-    if (controller.signal.aborted) throw new AppError("ImgBB upload timed out. Please try again.", 504);
-    throw new AppError("Unable to connect to ImgBB. Check your backend internet connection.", 502);
-  } finally { clearTimeout(timeout); }
-}));
-
-app.post("/api/upload", requireAdmin, upload.single("image"), catchAsync(async (req, res) => {
-  if (!req.file) throw new AppError("No image file provided. Use field 'image'.", 400);
-  if (!IMGBB_API_KEY) throw new AppError("Image upload not configured", 503);
+async function uploadImageToImgBB(file: Express.Multer.File): Promise<{ url: string; displayUrl: string }> {
+  if (!IMGBB_API_KEY) throw new AppError("Image upload is not configured.", 503);
+  const signature = file.buffer.subarray(0, 12);
+  const isJpeg = signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff;
+  const isPng = signature.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const isWebp = signature.subarray(0, 4).toString("ascii") === "RIFF" && signature.subarray(8, 12).toString("ascii") === "WEBP";
+  if (!isJpeg && !isPng && !isWebp) throw new AppError("Invalid image file. Use a real JPG, PNG, or WebP image.", 415);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 45_000);
   try {
     const form = new FormData();
-    form.append("image", req.file.buffer.toString("base64"));
+    form.append("image", file.buffer.toString("base64"));
     const endpoint = new URL("https://api.imgbb.com/1/upload");
     endpoint.searchParams.set("key", IMGBB_API_KEY);
-    const resp = await fetch(endpoint, { method: "POST", body: form, signal: controller.signal });
-    const payload: any = await resp.json().catch(() => null);
-    if (!resp.ok || !payload?.success || !payload.data?.url) throw new AppError(payload?.error?.message || `ImgBB HTTP ${resp.status}`, 502);
-    ok(res, { url: payload.data.url, displayUrl: payload.data.display_url || payload.data.url, deleteUrl: payload.data.delete_url || null });
-  } finally { clearTimeout(timeout); }
+    const response = await fetch(endpoint, { method: "POST", body: form, signal: controller.signal });
+    const payload: any = await response.json().catch(() => null);
+    const url = payload?.data?.url;
+    if (!response.ok || payload?.success !== true || !url) {
+      throw new AppError(payload?.error?.message || `ImgBB upload failed. HTTP ${response.status}`, 502);
+    }
+    return { url, displayUrl: payload.data.display_url || url };
+  } catch (error: any) {
+    if (error instanceof AppError) throw error;
+    if (controller.signal.aborted) throw new AppError("Image upload timed out. Please try again.", 504);
+    throw new AppError("Unable to connect to the image service. Please try again.", 502);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+app.post("/api/upload/public", publicUploadLimiter, upload.single("image"), catchAsync(async (req, res) => {
+  if (!req.file) throw new AppError("No image file provided. Use field 'image'.", 400);
+  const uploaded = await uploadImageToImgBB(req.file);
+  return res.status(200).json({ success: true, url: uploaded.url, data: uploaded });
+}));
+
+app.post("/api/upload", requireAdmin, upload.single("image"), catchAsync(async (req, res) => {
+  if (!req.file) throw new AppError("No image file provided. Use field 'image'.", 400);
+  const uploaded = await uploadImageToImgBB(req.file);
+  await logActivity(req, "image.upload", "gallery");
+  ok(res, uploaded);
 }));
 
 const IMAGE_PROXY_HOSTS = new Set(["i.ibb.co.com", "i.ibb.co", "imgbb.com", "images.unsplash.com"]);
@@ -2089,22 +2296,27 @@ app.get("/api/proxy/image", imageProxyLimiter, catchAsync(async (req, res) => {
   if (!rawUrl) throw new AppError("Missing 'url' query parameter", 400);
   let parsed: URL;
   try { parsed = new URL(rawUrl); } catch { throw new AppError("Invalid URL format", 400); }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new AppError("Only http/https URLs are allowed", 400);
+  if (parsed.protocol !== "https:") throw new AppError("Only https URLs are allowed", 400);
   if (!IMAGE_PROXY_HOSTS.has(parsed.hostname)) throw new AppError(`Host not allowed: ${parsed.hostname}`, 403);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
     const upstream = await fetch(parsed.toString(), {
-      method: "GET", signal: controller.signal,
+      method: "GET", signal: controller.signal, redirect: "manual",
       headers: { "User-Agent": `Mozilla/5.0 (compatible; ${SCHOOL_SHORT.replace(/\s+/g, "")}/1.0)`, Accept: "image/*" },
     });
+    if (upstream.status >= 300 && upstream.status < 400) throw new AppError("Image redirects are not allowed.", 502);
     if (!upstream.ok) throw new AppError(`Upstream responded with ${upstream.status}`, 502);
     const contentType = upstream.headers.get("content-type") || "image/jpeg";
     if (!contentType.startsWith("image/")) throw new AppError(`Upstream returned non-image content: ${contentType}`, 502);
     const cacheControl = upstream.headers.get("cache-control") || "public, max-age=86400";
+    const declaredSize = Number(upstream.headers.get("content-length") || 0);
+    if (declaredSize > 10 * 1024 * 1024) throw new AppError("Image is too large to proxy.", 502);
     const buffer = Buffer.from(await upstream.arrayBuffer());
+    if (buffer.length > 10 * 1024 * 1024) throw new AppError("Image is too large to proxy.", 502);
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", cacheControl);
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Content-Length", String(buffer.length));
@@ -2119,6 +2331,10 @@ app.get("/api/proxy/image", imageProxyLimiter, catchAsync(async (req, res) => {
 app.use((req, res, next) => next(new AppError(`Route not found: ${req.method} ${req.originalUrl}`, 404)));
 
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  if (err?.code === "LIMIT_FILE_SIZE") { err = new AppError("Image must be 5 MB or smaller.", 413); }
+  else if (err?.name === "MulterError") { err = new AppError(err.message || "Invalid upload.", 400); }
+  else if (err?.type === "entity.too.large") { err = new AppError("Request body is too large.", 413); }
+  else if (err instanceof SyntaxError && "body" in err) { err = new AppError("Invalid JSON request body.", 400); }
   const statusCode = err.statusCode || 500;
   const message = err.isOperational ? err.message : "Internal Server Error";
 
