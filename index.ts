@@ -3,7 +3,7 @@
  *  ==========================================================================
  *  File: src/index.ts
  *  Architecture: Express + Better Auth + MongoDB + Vercel Serverless
- *  Version: 8.0.1 "Aurum Prime X"
+ *  Version: 8.0.2 "Aurum Prime X"
  *  Institution: Netrokona Collectorate School (EIIN 138346 · est. 2016)
  *  Language: 100% English
  *  Animation Suite: 25 distinct keyframe + interaction animations
@@ -57,11 +57,16 @@ const CLIENT_URL = normalizePublicUrl(
   "https://netrokona-collectorate-school.vercel.app",
   "http://localhost:3000",
 );
-const BETTER_AUTH_URL = normalizePublicUrl(
-  process.env.BETTER_AUTH_URL,
-  "https://ncs-collectorate-server.vercel.app",
-  `http://localhost:${PORT}`,
-);
+// Production auth is accessed through the school website origin via Vercel
+// rewrites. Better Auth must use that same origin for OAuth callbacks and
+// state cookies; using the backend domain causes state_mismatch.
+const BETTER_AUTH_URL = IS_VERCEL
+  ? CLIENT_URL
+  : normalizePublicUrl(
+      process.env.BETTER_AUTH_URL,
+      CLIENT_URL,
+      `http://localhost:${PORT}`,
+    );
 
 const MONGODB_URI = normalizeMongoUri(process.env.MONGODB_URI);
 const DB_NAME = process.env.DB_NAME;
@@ -107,7 +112,7 @@ const HERO_SLIDES = [
   "https://i.ibb.co.com/7xsgCQCG/netrokona-collectorate-school-photo-3.jpg",
 ];
 
-const API_VERSION = "8.0.1";
+const API_VERSION = "8.0.2";
 const API_CODENAME = "Aurum Prime X";
 
 
