@@ -158,7 +158,7 @@ async function getDB(): Promise<Db> {
   if (connectionPromise) return connectionPromise;
   connectionPromise = (async () => {
     const client = new MongoClient(MONGODB_URI!, {
-      maxPoolSize: IS_VERCEL ? 1 : 25, minPoolSize: IS_VERCEL ? 0 : 5,
+      maxPoolSize: IS_VERCEL ? 10 : 25, minPoolSize: IS_VERCEL ? 0 : 5,
       serverSelectionTimeoutMS: 10000, connectTimeoutMS: 10000, retryWrites: true,
     });
     await client.connect();
@@ -499,7 +499,12 @@ app.use((req, res, next) => {
   res.setHeader("X-API-Version", API_VERSION);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  if (req.path.startsWith("/api")) res.setHeader("Cache-Control", "no-store");
+  const publicCachePaths = ["/api/home", "/api/teachers", "/api/notices", "/api/articles", "/api/events", "/api/achievements", "/api/gallery", "/api/governing-body"];
+  if (req.method === "GET" && publicCachePaths.some((path) => req.path === path)) {
+    res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
+  } else if (req.path.startsWith("/api")) {
+    res.setHeader("Cache-Control", "no-store");
+  }
   next();
 });
 
