@@ -205,6 +205,7 @@ const settingsCol = () => getDB().then((d) => d.collection<SettingsDoc>("setting
 const galleryCol = () => getDB().then((d) => d.collection<GalleryDoc>("gallery"));
 const eventsCol = () => getDB().then((d) => d.collection<EventDoc>("events"));
 const achievementsCol = () => getDB().then((d) => d.collection<AchievementDoc>("achievements"));
+const reviewsCol = () => getDB().then((d) => d.collection<any>("reviews"));
 const activityCol = () => getDB().then((d) => d.collection<ActivityDoc>("activityLog"));
 
 /* ==========================================================================
@@ -2201,6 +2202,42 @@ app.delete("/api/achievements/:id", requireAdmin, catchAsync(async (req, res) =>
 
 const publicFormLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many submissions. Please try again later." } });
 
+
+app.get("/api/reviews", catchAsync(async (_req, res) => {
+  const col = await reviewsCol();
+  const items = await col.find({ status: "approved" }).sort({ createdAt: -1 }).limit(50).toArray();
+  res.json({ success: true, data: { items } });
+}));
+app.post("/api/reviews", publicFormLimiter, catchAsync(async (req, res) => {
+  assertBody(req);
+  const name = boundedString(req.body.name, "Name", 100, true);
+  const email = optionalEmail(req.body.email);
+  const message = boundedString(req.body.message, "Review", 1000, true);
+  const rating = Math.min(5, Math.max(1, Number(req.body.rating) || 5));
+  const user = (req as any).user;
+  const col = await reviewsCol();
+  const doc = { name, email, message, rating, image: cleanString(user?.image || req.body.image), userId: user?.id || "", status: "pending", createdAt: new Date(), updatedAt: new Date() };
+  const result = await col.insertOne(doc);
+  res.status(201).json({ success: true, message: "Review submitted for admin approval.", data: { _id: result.insertedId } });
+}));
+app.get("/api/admin/reviews", requireAdmin, catchAsync(async (_req, res) => {
+  const col = await reviewsCol();
+  const items = await col.find({}).sort({ createdAt: -1 }).limit(500).toArray();
+  res.json({ success: true, data: { items } });
+}));
+app.patch("/api/admin/reviews/:id", requireAdmin, catchAsync(async (req, res) => {
+  const status = enumValue(req.body.status, ["pending", "approved", "rejected"], "Status");
+  const col = await reviewsCol();
+  const result = await col.updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status, updatedAt: new Date() } });
+  if (!result.matchedCount) return res.status(404).json({ success: false, message: "Review not found." });
+  res.json({ success: true, message: "Review updated." });
+}));
+app.delete("/api/admin/reviews/:id", requireAdmin, catchAsync(async (req, res) => {
+  const col = await reviewsCol();
+  const result = await col.deleteOne({ _id: new ObjectId(req.params.id) });
+  if (!result.deletedCount) return res.status(404).json({ success: false, message: "Review not found." });
+  res.json({ success: true, message: "Review deleted." });
+}));
 app.post("/api/contacts", publicFormLimiter, catchAsync(async (req, res) => {
   validateRequired(req.body, ["name", "email", "message"]);
   const col = await contactsCol();
