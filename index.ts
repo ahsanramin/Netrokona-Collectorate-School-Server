@@ -510,6 +510,22 @@ app.use((req, res, next) => {
 
 app.use("/api", rateLimit({ windowMs: 15 * 60 * 1000, max: 2000, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many requests" } }));
 
+const publicResponseCache = new Map<string, { expiresAt: number; body: unknown }>();
+app.use((req, res, next) => {
+  const publicPaths = ["/api/home", "/api/teachers", "/api/notices", "/api/articles", "/api/events", "/api/achievements", "/api/gallery", "/api/governing-body"];
+  const cacheable = req.method === "GET" && publicPaths.some((path) => req.path === path || req.path.startsWith(`${path}/`));
+  if (!cacheable) return next();
+  const key = req.originalUrl;
+  const cached = publicResponseCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return res.json(cached.body);
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.statusCode === 200) publicResponseCache.set(key, { expiresAt: Date.now() + 30_000, body });
+    return originalJson(body);
+  }) as typeof res.json;
+  return next();
+});
+
 app.all("/api/auth/*", (req, res, next) => {
   getAuth().then((auth) => toNodeHandler(auth)(req, res)).catch(next);
 });
