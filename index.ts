@@ -2209,10 +2209,10 @@ app.get("/api/reviews", catchAsync(async (_req, res) => {
   res.json({ success: true, data: { items } });
 }));
 app.post("/api/reviews", publicFormLimiter, catchAsync(async (req, res) => {
-  assertBody(req);
-  const name = boundedString(req.body.name, "Name", 100, true);
+  assertBody(req.body);
+  const name = boundedString(req.body.name, "Name", 100);
   const email = optionalEmail(req.body.email);
-  const message = boundedString(req.body.message, "Review", 1000, true);
+  const message = boundedString(req.body.message, "Review", 1000);
   const rating = Math.min(5, Math.max(1, Number(req.body.rating) || 5));
   const user = (req as any).user;
   const col = await reviewsCol();
@@ -2226,7 +2226,7 @@ app.get("/api/admin/reviews", requireAdmin, catchAsync(async (_req, res) => {
   res.json({ success: true, data: { items } });
 }));
 app.patch("/api/admin/reviews/:id", requireAdmin, catchAsync(async (req, res) => {
-  const status = enumValue(req.body.status, ["pending", "approved", "rejected"], "Status");
+  const status = enumValue(req.body.status, ["pending", "approved", "rejected"] as const, "pending", "Status");
   const col = await reviewsCol();
   const result = await col.updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status, updatedAt: new Date() } });
   if (!result.matchedCount) return res.status(404).json({ success: false, message: "Review not found." });
