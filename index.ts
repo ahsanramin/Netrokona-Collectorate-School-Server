@@ -137,7 +137,7 @@ interface ArticleDoc extends BaseDoc { title: string; slug: string; excerpt: str
 interface TeacherDoc extends BaseDoc { name: string; role: "principal" | "vice-principal" | "teacher"; designation: string; subject: string; image: string | null; bio: string; email: string; phone: string; qualification: string; experience: string; facebook: string; address: string; order: number; }
 interface GoverningBodyDoc extends BaseDoc { name: string; position: string; image: string | null; isChairman: boolean; order: number; message?: string; }
 interface ContactDoc extends BaseDoc { name: string; email: string; phone: string; subject: string; message: string; status: "new" | "read" | "replied" | "archived"; }
-interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; }
+interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; trackingId?: string; shift?: string; session?: string; department?: string; guardianName?: string; guardianPhone?: string; paymentStatus?: "unpaid" | "pending" | "paid" | "waived"; applicationFee?: number; }
 interface NotificationDoc extends BaseDoc { title: string; message: string; type: "info" | "success" | "warning" | "error"; read: boolean; readAt?: Date; }
 interface SettingsDoc extends BaseDoc { _id: any; siteName: string; tagline: string; address: string; phone: string; email: string; facebook: string; youtube: string; twitter: string; instagram: string; }
 interface GalleryDoc extends BaseDoc { title: string; image: string | null; caption: string; category: string; }
@@ -186,6 +186,14 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("admissions").createIndex({ status: 1, createdAt: -1 }),
     db.collection("notifications").createIndex({ read: 1, createdAt: -1 }),
     db.collection("activityLog").createIndex({ createdAt: -1 }),
+    db.collection("admissions").createIndex({ trackingId: 1 }, { unique: true, sparse: true }),
+    db.collection("emsStudents").createIndex({ session: 1, className: 1, section: 1, roll: 1 }),
+    db.collection("emsStudents").createIndex({ name: 1 }),
+    db.collection("emsAcademicUnits").createIndex({ type: 1, name: 1 }),
+    db.collection("emsAttendance").createIndex({ date: 1, className: 1, section: 1, studentId: 1 }, { unique: true }),
+    db.collection("emsResults").createIndex({ session: 1, className: 1, section: 1, examName: 1, roll: 1 }),
+    db.collection("emsServiceApplications").createIndex({ status: 1, createdAt: -1 }),
+    db.collection("emsAdmissionEvents").createIndex({ active: 1, endDate: 1 }),
   ]);
 }
 
@@ -206,6 +214,12 @@ const galleryCol = () => getDB().then((d) => d.collection<GalleryDoc>("gallery")
 const eventsCol = () => getDB().then((d) => d.collection<EventDoc>("events"));
 const achievementsCol = () => getDB().then((d) => d.collection<AchievementDoc>("achievements"));
 const reviewsCol = () => getDB().then((d) => d.collection<any>("reviews"));
+const emsStudentsCol = () => getDB().then((d) => d.collection<any>("emsStudents"));
+const emsUnitsCol = () => getDB().then((d) => d.collection<any>("emsAcademicUnits"));
+const emsAttendanceCol = () => getDB().then((d) => d.collection<any>("emsAttendance"));
+const emsResultsCol = () => getDB().then((d) => d.collection<any>("emsResults"));
+const emsServicesCol = () => getDB().then((d) => d.collection<any>("emsServiceApplications"));
+const emsAdmissionEventsCol = () => getDB().then((d) => d.collection<any>("emsAdmissionEvents"));
 const activityCol = () => getDB().then((d) => d.collection<ActivityDoc>("activityLog"));
 
 /* ==========================================================================
@@ -245,6 +259,7 @@ const cleanString = (value: any, fallback: string = ""): string => {
   if (value === null || value === undefined) return fallback;
   return String(value).trim();
 };
+const escapeRegex=(v:string)=>v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 const sanitizeInput = (input: string): string =>
   input.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
     .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, "")
@@ -2239,6 +2254,143 @@ app.delete("/api/admin/reviews/:id", requireAdmin, catchAsync(async (req, res) =
   if (!result.deletedCount) return res.status(404).json({ success: false, message: "Review not found." });
   res.json({ success: true, message: "Review deleted." });
 }));
+
+/* EMS Phase 1: students, academic units, attendance, results, services, admission events. Payment is manual/status-only until a real gateway is connected. */
+const emsStudentDoc = (body:any) => ({
+  name: boundedString(body.name,"Student name",200), roll: boundedString(body.roll,"Roll",40),
+  className: boundedString(body.className,"Class",80), section: boundedString(body.section,"Section",80),
+  session: boundedString(body.session,"Session",40), shift: enumValue(body.shift,["Morning","Day"] as const,"Day","Shift"),
+  department: boundedString(body.department,"Department",80), guardianName: boundedString(body.guardianName,"Guardian name",200),
+  guardianPhone: boundedString(body.guardianPhone,"Guardian phone",60), email: optionalEmail(body.email),
+  address: boundedString(body.address,"Address",1000), status: enumValue(body.status,["active","inactive","graduated"] as const,"active","Status"),
+});
+app.get("/api/ems/students", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsStudentsCol(); const filter:any={};
+  for(const k of ["className","section","session","shift","status"]){const v=queryString(req.query[k],80); if(v)filter[k]=v;}
+  const q=queryString(req.query.search,120); if(q)filter.$or=[{name:{$regex:escapeRegex(q),$options:"i"}},{roll:{$regex:escapeRegex(q),$options:"i"}},{guardianPhone:{$regex:escapeRegex(q),$options:"i"}}];
+  ok(res, await col.find(filter).sort({className:1,section:1,roll:1}).limit(1000).toArray());
+}));
+app.post("/api/ems/students", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); validateRequired(req.body,["name","roll","className","section","session"]);
+  const col=await emsStudentsCol(); const doc={...emsStudentDoc(req.body),createdAt:new Date(),updatedAt:new Date()};
+  const r=await col.insertOne(doc); res.status(201).json({success:true,message:"Student added.",data:{_id:r.insertedId,...doc}});
+}));
+app.patch("/api/ems/students/:id", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); const col=await emsStudentsCol();
+  const r=await col.updateOne({_id:parseId(req.params.id)},{$set:{...emsStudentDoc(req.body),updatedAt:new Date()}});
+  if(!r.matchedCount)throw new AppError("Student not found",404); msg(res,"Student updated");
+}));
+app.delete("/api/ems/students/:id", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsStudentsCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Student"); msg(res,"Student deleted");
+}));
+app.get("/api/ems/academic-units", catchAsync(async(req,res)=>{
+  const col=await emsUnitsCol(); const filter:any={}; const t=queryString(req.query.type,40); if(t)filter.type=t;
+  ok(res, await col.find(filter).sort({type:1,order:1,name:1}).limit(500).toArray());
+}));
+app.post("/api/ems/academic-units", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); validateRequired(req.body,["type","name"]); const col=await emsUnitsCol();
+  const doc={type:enumValue(req.body.type,["class","section","session","shift","department"] as const,"class","Type"),name:boundedString(req.body.name,"Name",120),order:numberValue(req.body.order,0,0,100000),active:booleanValue(req.body.active ?? true),createdAt:new Date(),updatedAt:new Date()};
+  const r=await col.insertOne(doc); res.status(201).json({success:true,message:"Academic unit added.",data:{_id:r.insertedId,...doc}});
+}));
+app.patch("/api/ems/academic-units/:id", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); const col=await emsUnitsCol(); const update:any={updatedAt:new Date()};
+  if(req.body.name!==undefined)update.name=boundedString(req.body.name,"Name",120);
+  if(req.body.order!==undefined)update.order=numberValue(req.body.order,0,0,100000);
+  if(req.body.active!==undefined)update.active=booleanValue(req.body.active);
+  const r=await col.updateOne({_id:parseId(req.params.id)},{$set:update}); if(!r.matchedCount)throw new AppError("Academic unit not found",404); msg(res,"Academic unit updated");
+}));
+app.delete("/api/ems/academic-units/:id", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsUnitsCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Academic unit"); msg(res,"Academic unit deleted");
+}));
+app.get("/api/ems/attendance", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsAttendanceCol(); const filter:any={};
+  for(const k of ["date","className","section","session","shift"]){const v=queryString(req.query[k],80); if(v)filter[k]=v;}
+  ok(res, await col.find(filter).sort({roll:1}).limit(1000).toArray());
+}));
+app.post("/api/ems/attendance", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); validateRequired(req.body,["date","records"]); if(!Array.isArray(req.body.records)||!req.body.records.length)throw new AppError("Attendance records are required.",400);
+  const col=await emsAttendanceCol(); const date=boundedString(req.body.date,"Date",20); let saved=0;
+  for(const rec of req.body.records.slice(0,500)){
+    if(!isRecord(rec)||!cleanString(rec.studentId))continue;
+    const doc={studentId:boundedString(rec.studentId,"Student",80),studentName:boundedString(rec.studentName,"Student name",200),roll:boundedString(rec.roll,"Roll",40),date,className:boundedString(rec.className||req.body.className,"Class",80),section:boundedString(rec.section||req.body.section,"Section",80),session:boundedString(rec.session||req.body.session,"Session",40),shift:boundedString(rec.shift||req.body.shift,"Shift",40),status:enumValue(rec.status,["present","absent","late","leave"] as const,"present","Status"),updatedAt:new Date()};
+    await col.updateOne({date,className:doc.className,section:doc.section,studentId:doc.studentId},{$set:doc,$setOnInsert:{createdAt:new Date()}},{upsert:true}); saved++;
+  }
+  res.json({success:true,message:`Attendance saved for ${saved} students.`,data:{saved}});
+}));
+app.delete("/api/ems/attendance/:id", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsAttendanceCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Attendance record"); msg(res,"Attendance record deleted");
+}));
+const emsResultDoc=(body:any)=>({studentName:boundedString(body.studentName,"Student name",200),roll:boundedString(body.roll,"Roll",40),className:boundedString(body.className,"Class",80),section:boundedString(body.section,"Section",80),session:boundedString(body.session,"Session",40),shift:enumValue(body.shift,["Morning","Day"] as const,"Day","Shift"),examName:boundedString(body.examName,"Exam",160),totalMarks:numberValue(body.totalMarks,0,0,100000),obtainedMarks:numberValue(body.obtainedMarks,0,0,100000),gpa:numberValue(body.gpa,0,0,5),grade:boundedString(body.grade,"Grade",20),position:boundedString(body.position,"Position",40),remarks:boundedString(body.remarks,"Remarks",1000),published:booleanValue(body.published ?? true)});
+app.get("/api/ems/results/lookup", catchAsync(async(req,res)=>{
+  const col=await emsResultsCol(); const filter:any={published:true};
+  for(const k of ["className","section","session","examName","roll","shift"]){const v=queryString(req.query[k],120); if(v)filter[k]=v;}
+  if(!filter.roll||!filter.className)throw new AppError("Class and roll are required.",400);
+  const doc=await col.findOne(filter,{sort:{createdAt:-1}}); if(!doc)throw new AppError("Result not found. Please check the information.",404); ok(res,doc);
+}));
+app.get("/api/ems/results", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsResultsCol(); const filter:any={}; for(const k of ["className","section","session","examName"]){const v=queryString(req.query[k],120); if(v)filter[k]=v;}
+  ok(res, await col.find(filter).sort({createdAt:-1}).limit(1000).toArray());
+}));
+app.post("/api/ems/results", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); validateRequired(req.body,["studentName","roll","className","examName"]); const col=await emsResultsCol();
+  const doc={...emsResultDoc(req.body),createdAt:new Date(),updatedAt:new Date()}; const r=await col.insertOne(doc);
+  res.status(201).json({success:true,message:"Result added.",data:{_id:r.insertedId,...doc}});
+}));
+app.patch("/api/ems/results/:id", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); const col=await emsResultsCol(); const r=await col.updateOne({_id:parseId(req.params.id)},{$set:{...emsResultDoc(req.body),updatedAt:new Date()}});
+  if(!r.matchedCount)throw new AppError("Result not found",404); msg(res,"Result updated");
+}));
+app.delete("/api/ems/results/:id", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsResultsCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Result"); msg(res,"Result deleted");
+}));
+app.post("/api/ems/services", publicFormLimiter, catchAsync(async(req,res)=>{
+  assertBody(req.body); validateRequired(req.body,["serviceType","applicantName","phone"]); const col=await emsServicesCol();
+  const trackingId=`NCS-SVC-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0,6).toUpperCase()}`;
+  const doc={trackingId,serviceType:boundedString(req.body.serviceType,"Service",160),applicantName:boundedString(req.body.applicantName,"Applicant name",200),className:boundedString(req.body.className,"Class",80),roll:boundedString(req.body.roll,"Roll",40),phone:boundedString(req.body.phone,"Phone",60),email:optionalEmail(req.body.email),details:boundedString(req.body.details,"Details",5000),status:"pending",paymentStatus:"unpaid",feeAmount:numberValue(req.body.feeAmount,0,0,1000000),createdAt:new Date(),updatedAt:new Date()};
+  const r=await col.insertOne(doc); await createNotification("New Service Application",`${doc.applicantName} requested ${doc.serviceType}.`);
+  res.status(201).json({success:true,message:"Service application submitted.",data:{_id:r.insertedId,trackingId,paymentStatus:doc.paymentStatus}});
+}));
+app.get("/api/ems/services", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsServicesCol(); const filter:any={}; const st=queryString(req.query.status,40); if(st)filter.status=st;
+  ok(res, await col.find(filter).sort({createdAt:-1}).limit(1000).toArray());
+}));
+app.patch("/api/ems/services/:id", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); const col=await emsServicesCol(); const update:any={updatedAt:new Date()};
+  if(req.body.status!==undefined)update.status=enumValue(req.body.status,["pending","approved","rejected","completed"] as const,"pending","Status");
+  if(req.body.paymentStatus!==undefined)update.paymentStatus=enumValue(req.body.paymentStatus,["unpaid","pending","paid","waived"] as const,"unpaid","Payment status");
+  if(req.body.feeAmount!==undefined)update.feeAmount=numberValue(req.body.feeAmount,0,0,1000000);
+  const r=await col.updateOne({_id:parseId(req.params.id)},{$set:update}); if(!r.matchedCount)throw new AppError("Service application not found",404); msg(res,"Service application updated");
+}));
+app.delete("/api/ems/services/:id", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsServicesCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Service application"); msg(res,"Service application deleted");
+}));
+app.get("/api/ems/admission-events", catchAsync(async(_req,res)=>{
+  const col=await emsAdmissionEventsCol(); ok(res, await col.find({active:true}).sort({endDate:1}).limit(100).toArray());
+}));
+app.post("/api/ems/admission-events", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); validateRequired(req.body,["title","className","session"]); const col=await emsAdmissionEventsCol();
+  const doc={title:boundedString(req.body.title,"Title",240),className:boundedString(req.body.className,"Class",80),shift:enumValue(req.body.shift,["Morning","Day"] as const,"Day","Shift"),session:boundedString(req.body.session,"Session",40),department:boundedString(req.body.department,"Department",80),endDate:boundedString(req.body.endDate,"End date",40),applicationFee:numberValue(req.body.applicationFee,150,0,1000000),active:booleanValue(req.body.active ?? true),createdAt:new Date(),updatedAt:new Date()};
+  const r=await col.insertOne(doc); res.status(201).json({success:true,message:"Admission event added.",data:{_id:r.insertedId,...doc}});
+}));
+app.patch("/api/ems/admission-events/:id", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); const col=await emsAdmissionEventsCol(); const update:any={updatedAt:new Date()};
+  for(const k of ["title","className","session","department","endDate"])if(req.body[k]!==undefined)update[k]=boundedString(req.body[k],k,240);
+  if(req.body.shift!==undefined)update.shift=enumValue(req.body.shift,["Morning","Day"] as const,"Day","Shift");
+  if(req.body.applicationFee!==undefined)update.applicationFee=numberValue(req.body.applicationFee,150,0,1000000);
+  if(req.body.active!==undefined)update.active=booleanValue(req.body.active);
+  const r=await col.updateOne({_id:parseId(req.params.id)},{$set:update}); if(!r.matchedCount)throw new AppError("Admission event not found",404); msg(res,"Admission event updated");
+}));
+app.delete("/api/ems/admission-events/:id", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsAdmissionEventsCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Admission event"); msg(res,"Admission event deleted");
+}));
+app.get("/api/admissions/track", catchAsync(async(req,res)=>{
+  const trackingId=queryString(req.query.trackingId,80); const phone=queryString(req.query.phone,60);
+  if(!trackingId||!phone)throw new AppError("Tracking ID and phone are required.",400);
+  const col=await admissionsCol(); const doc=await col.findOne({trackingId,phone});
+  if(!doc)throw new AppError("Application not found. Please check tracking ID and phone.",404);
+  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",status:doc.status,paymentStatus:doc.paymentStatus||"unpaid",applicationFee:doc.applicationFee ?? 150,createdAt:doc.createdAt});
+}));
+
 app.post("/api/contacts", publicFormLimiter, catchAsync(async (req, res) => {
   validateRequired(req.body, ["name", "email", "message"]);
   const col = await contactsCol();
@@ -2297,11 +2449,15 @@ app.post("/api/admissions", publicFormLimiter, catchAsync(async (req, res) => {
     previousSchoolCertificateImage: optionalUrl(req.body.previousSchoolCertificateImage, "Previous school certificate image URL") || "",
     passportPhotosImage: optionalUrl(req.body.passportPhotosImage, "Passport photo URL") || "",
     parentNidImage: optionalUrl(req.body.parentNidImage, "Parent NID image URL") || "",
-    status: "pending" as const, createdAt: new Date(), updatedAt: new Date(),
+    status: "pending" as const, trackingId: `NCS-ADM-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0,6).toUpperCase()}`,
+    shift: boundedString(req.body.shift, "Shift", 40), session: boundedString(req.body.session, "Session", 40),
+    department: boundedString(req.body.department, "Department", 80), guardianName: boundedString(req.body.guardianName, "Guardian name", 200),
+    guardianPhone: boundedString(req.body.guardianPhone, "Guardian phone", 60), paymentStatus: "unpaid" as const,
+    applicationFee: numberValue(req.body.applicationFee, 150, 0, 1000000), createdAt: new Date(), updatedAt: new Date(),
   };
-  await col.insertOne(doc);
+  const inserted = await col.insertOne(doc);
   await createNotification("New Admission", `${doc.studentName} applied for ${doc.classApplyingFor}.`);
-  msg(res, "Application submitted successfully", 201);
+  res.status(201).json({ success: true, message: "Application submitted successfully", data: { _id: inserted.insertedId, trackingId: doc.trackingId, paymentStatus: doc.paymentStatus, applicationFee: doc.applicationFee } });
 }));
 
 app.get("/api/admissions", requireAdmin, catchAsync(async (req, res) => {
@@ -2319,12 +2475,15 @@ app.get("/api/admissions/:id", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.patch("/api/admissions/:id", requireAdmin, catchAsync(async (req, res) => {
-  if (!["pending", "approved", "rejected"].includes(req.body.status)) throw new AppError("Invalid status", 400);
+  assertBody(req.body); const update:any={updatedAt:new Date()};
+  if(req.body.status!==undefined){ if(!["pending","approved","rejected"].includes(req.body.status))throw new AppError("Invalid status",400); update.status=req.body.status; }
+  if(req.body.paymentStatus!==undefined)update.paymentStatus=enumValue(req.body.paymentStatus,["unpaid","pending","paid","waived"] as const,"unpaid","Payment status");
+  if(req.body.applicationFee!==undefined)update.applicationFee=numberValue(req.body.applicationFee,150,0,1000000);
   const col = await admissionsCol();
-  const result = await col.updateOne({ _id: parseId(req.params.id) }, { $set: { status: req.body.status, updatedAt: new Date() } });
+  const result = await col.updateOne({ _id: parseId(req.params.id) }, { $set: update });
   if (result.matchedCount === 0) throw new AppError("Application not found", 404);
-  await logActivity(req, "admission.update", "admission", req.params.id, { status: req.body.status });
-  msg(res, `Application ${req.body.status}`);
+  await logActivity(req, "admission.update", "admission", req.params.id, update);
+  msg(res, "Application updated");
 }));
 
 app.delete("/api/admissions/:id", requireAdmin, catchAsync(async (req, res) => {
