@@ -90,7 +90,7 @@ const SCHOOL_ADDRESS = process.env.SCHOOL_ADDRESS || "Old Collectorate Premises,
 const SCHOOL_PHONE = process.env.SCHOOL_PHONE || "+880 1793-716822";
 const SCHOOL_EMAIL = process.env.SCHOOL_EMAIL || "netrakonacollectorate2016@gmail.com";
 const SCHOOL_ESTABLISHED = process.env.SCHOOL_ESTABLISHED || "2016";
-const SCHOOL_FACEBOOK = process.env.SCHOOL_FACEBOOK || "https://www.facebook.com/p/Netrokona-Collectorate-School-100063856718814/";
+const SCHOOL_FACEBOOK = process.env.SCHOOL_FACEBOOK || "https://www.facebook.com/p/Netrakona-Collectorate-School-100063856718814/";
 
 const STATS = {
   students: 600,
@@ -1555,17 +1555,18 @@ app.get("/api/health", catchAsync(async (req, res) => {
  * ========================================================================== */
 
 app.get("/api/home", catchAsync(async (_req, res) => {
-  const [tCol, gCol, aCol, nCol, eCol] = await Promise.all([teachersCol(), governingCol(), articlesCol(), noticesCol(), eventsCol()]);
-  const [principal, vicePrincipal, chairman, teachers, articles, notices, upcomingEvents] = await Promise.all([
+  const [tCol, gCol, aCol, nCol, eCol, sCol] = await Promise.all([teachersCol(), governingCol(), articlesCol(), noticesCol(), eventsCol(), settingsCol()]);
+  const [principal, vicePrincipal, chairman, teachers, articles, notices, upcomingEvents, settings] = await Promise.all([
     tCol.findOne({ role: "principal" }), tCol.findOne({ role: "vice-principal" }),
     gCol.findOne({ isChairman: true }),
     tCol.find({ role: "teacher" }).sort({ order: 1 }).toArray(),
     aCol.find({ published: { $ne: false } }).sort({ createdAt: -1 }).limit(3).toArray(),
     nCol.find({}).sort({ featured: -1, createdAt: -1 }).limit(4).toArray(),
     eCol.find({ date: { $gte: new Date().toISOString().slice(0, 10) } }).sort({ date: 1 }).limit(3).toArray(),
+    sCol.findOne({ _id: "global_settings" as any }),
   ]);
   ok(res, {
-    school: { name: SCHOOL_NAME, short: SCHOOL_SHORT, tagline: SCHOOL_TAGLINE, motto: SCHOOL_MOTTO, eiin: SCHOOL_EIIN, established: SCHOOL_ESTABLISHED, address: SCHOOL_ADDRESS, phone: SCHOOL_PHONE, email: SCHOOL_EMAIL, facebook: SCHOOL_FACEBOOK, stats: STATS },
+    school: { name: SCHOOL_NAME, short: SCHOOL_SHORT, tagline: SCHOOL_TAGLINE, motto: SCHOOL_MOTTO, eiin: SCHOOL_EIIN, established: SCHOOL_ESTABLISHED, address: SCHOOL_ADDRESS, phone: SCHOOL_PHONE, email: SCHOOL_EMAIL, facebook: settings?.facebook || SCHOOL_FACEBOOK, stats: STATS },
     hero: { slides: HERO_SLIDES, logo: LOGO_URL },
     principal, vicePrincipal, chairman, teachers, latestArticles: articles, latestNotices: notices, upcomingEvents,
   });
