@@ -137,7 +137,7 @@ interface ArticleDoc extends BaseDoc { title: string; slug: string; excerpt: str
 interface TeacherDoc extends BaseDoc { name: string; role: "principal" | "vice-principal" | "teacher"; designation: string; subject: string; image: string | null; bio: string; email: string; phone: string; qualification: string; experience: string; facebook: string; address: string; order: number; }
 interface GoverningBodyDoc extends BaseDoc { name: string; position: string; image: string | null; isChairman: boolean; order: number; message?: string; }
 interface ContactDoc extends BaseDoc { name: string; email: string; phone: string; subject: string; message: string; status: "new" | "read" | "replied" | "archived"; }
-interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; trackingId?: string; shift?: string; session?: string; department?: string; guardianName?: string; guardianPhone?: string; paymentStatus?: "unpaid" | "pending" | "paid" | "waived"; applicationFee?: number; }
+interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; trackingId?: string; shift?: string; session?: string; department?: string; guardianName?: string; guardianPhone?: string; eventId?: string; medium?: string; level?: string; gender?: string; religion?: string; nationality?: string; maritalStatus?: string; birthCertificateNumber?: string; profileImage?: string; fatherPhone?: string; fatherNid?: string; fatherImage?: string; motherPhone?: string; motherNid?: string; motherImage?: string; guardianType?: string; guardianRelation?: string; presentDivision?: string; presentDistrict?: string; presentUpazila?: string; presentPostOffice?: string; presentAddress?: string; permanentDivision?: string; permanentDistrict?: string; permanentUpazila?: string; permanentPostOffice?: string; permanentAddressDetail?: string; fatherOccupation?: string; parentLandAmount?: number; guardianYearlyIncome?: number; studentCategory?: string; quota?: string; paymentStatus?: "unpaid" | "pending" | "paid" | "waived"; applicationFee?: number; }
 interface NotificationDoc extends BaseDoc { title: string; message: string; type: "info" | "success" | "warning" | "error"; read: boolean; readAt?: Date; }
 interface SettingsDoc extends BaseDoc { _id: any; siteName: string; tagline: string; address: string; phone: string; email: string; facebook: string; youtube: string; twitter: string; instagram: string; }
 interface GalleryDoc extends BaseDoc { title: string; image: string | null; caption: string; category: string; }
@@ -2462,14 +2462,14 @@ app.get("/api/admissions/admit-card", publicFormLimiter, catchAsync(async(req,re
   const col=await admissionsCol(); const doc=await col.findOne({trackingId,phone});
   if(!doc)throw new AppError("Application not found. Please check tracking ID and phone.",404);
   if(doc.status!=="approved"||!["paid","waived"].includes(doc.paymentStatus||"unpaid"))throw new AppError(`Admit card is not available yet. Application status: ${doc.status}. Payment status: ${doc.paymentStatus||"unpaid"}.`,403);
-  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,fatherName:doc.fatherName,motherName:doc.motherName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",department:doc.department||"",guardianName:doc.guardianName||"",phone:doc.phone,photo:doc.passportPhotosImage||"",status:doc.status,paymentStatus:doc.paymentStatus,applicationFee:doc.applicationFee ?? 150});
+  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,fatherName:doc.fatherName,motherName:doc.motherName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",department:doc.department||"",guardianName:doc.guardianName||"",phone:doc.phone,photo:doc.profileImage||doc.passportPhotosImage||"",eventId:doc.eventId||"",medium:doc.medium||"Bangla",level:doc.level||"",gender:doc.gender||"",quota:doc.quota||"",status:doc.status,paymentStatus:doc.paymentStatus,applicationFee:doc.applicationFee ?? 150});
 }));
 app.get("/api/admissions/track", catchAsync(async(req,res)=>{
   const trackingId=queryString(req.query.trackingId,80); const phone=queryString(req.query.phone,60);
   if(!trackingId||!phone)throw new AppError("Tracking ID and phone are required.",400);
   const col=await admissionsCol(); const doc=await col.findOne({trackingId,phone});
   if(!doc)throw new AppError("Application not found. Please check tracking ID and phone.",404);
-  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",department:doc.department||"",guardianName:doc.guardianName||"",status:doc.status,paymentStatus:doc.paymentStatus||"unpaid",applicationFee:doc.applicationFee ?? 150,createdAt:doc.createdAt});
+  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",department:doc.department||"",guardianName:doc.guardianName||"",eventId:doc.eventId||"",medium:doc.medium||"Bangla",level:doc.level||"",status:doc.status,paymentStatus:doc.paymentStatus||"unpaid",applicationFee:doc.applicationFee ?? 150,createdAt:doc.createdAt});
 }));
 
 app.post("/api/contacts", publicFormLimiter, catchAsync(async (req, res) => {
@@ -2513,39 +2513,63 @@ app.delete("/api/contacts/:id", requireAdmin, catchAsync(async (req, res) => {
 }));
 
 app.post("/api/admissions", publicFormLimiter, catchAsync(async (req, res) => {
-  validateRequired(req.body, [
-    "studentName", "fatherName", "motherName", "classApplyingFor", "phone",
-    "birthCertificateImage", "previousSchoolCertificateImage",
-    "passportPhotosImage", "parentNidImage",
-  ]);
+  assertBody(req.body);
+  // Backward compatible: old form required 4 documents; new EMS form requires profile picture.
+  validateRequired(req.body, ["studentName", "fatherName", "motherName", "classApplyingFor", "phone"]);
+  const profileImage = optionalUrl(req.body.profileImage || req.body.passportPhotosImage, "Profile picture URL") || "";
+  if (!profileImage) throw new AppError("Profile picture is required.", 400);
   const col = await admissionsCol();
-  const doc = {
-    studentName: boundedString(req.body.studentName, "Student name", 200), fatherName: boundedString(req.body.fatherName, "Father name", 200),
-    motherName: boundedString(req.body.motherName, "Mother name", 200), birthDate: boundedString(req.body.birthDate, "Birth date", 40),
-    bloodGroup: boundedString(req.body.bloodGroup, "Blood group", 20), classApplyingFor: boundedString(req.body.classApplyingFor, "Class applying for", 80),
-    previousClass: boundedString(req.body.previousClass, "Previous class", 80), phone: boundedString(req.body.phone, "Phone", 60),
-    email: optionalEmail(req.body.email), currentAddress: boundedString(req.body.currentAddress, "Current address", 1000),
-    permanentAddress: boundedString(req.body.permanentAddress, "Permanent address", 1000),
+  const str=(k:string,label:string,max=500)=>boundedString(req.body[k],label,max);
+  const presentAddress = str("presentAddress","Present address",1000) || str("currentAddress","Current address",1000);
+  const permanentDetail = str("permanentAddressDetail","Permanent address",1000) || str("permanentAddress","Permanent address",1000);
+  const doc:any = {
+    studentName: str("studentName","Student name",200), fatherName: str("fatherName","Father name",200),
+    motherName: str("motherName","Mother name",200), birthDate: str("birthDate","Birth date",40),
+    bloodGroup: str("bloodGroup","Blood group",20), classApplyingFor: str("classApplyingFor","Class applying for",80),
+    previousClass: str("previousClass","Previous class",80), phone: str("phone","Phone",60),
+    email: optionalEmail(req.body.email), currentAddress: presentAddress, permanentAddress: permanentDetail,
     birthCertificateImage: optionalUrl(req.body.birthCertificateImage, "Birth certificate image URL") || "",
     previousSchoolCertificateImage: optionalUrl(req.body.previousSchoolCertificateImage, "Previous school certificate image URL") || "",
-    passportPhotosImage: optionalUrl(req.body.passportPhotosImage, "Passport photo URL") || "",
+    passportPhotosImage: profileImage, profileImage,
     parentNidImage: optionalUrl(req.body.parentNidImage, "Parent NID image URL") || "",
-    status: "pending" as const, trackingId: `NCS-ADM-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0,6).toUpperCase()}`,
-    shift: boundedString(req.body.shift, "Shift", 40), session: boundedString(req.body.session, "Session", 40),
-    department: boundedString(req.body.department, "Department", 80), guardianName: boundedString(req.body.guardianName, "Guardian name", 200),
-    guardianPhone: boundedString(req.body.guardianPhone, "Guardian phone", 60), paymentStatus: "unpaid" as const,
-    applicationFee: numberValue(req.body.applicationFee, 150, 0, 1000000), createdAt: new Date(), updatedAt: new Date(),
+    status: "pending", trackingId: `NCS-ADM-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0,6).toUpperCase()}`,
+    eventId: str("eventId","Admission event",80), medium: enumValue(req.body.medium,["Bangla","English"] as const,"Bangla","Medium"),
+    level: str("level","Education level",80), shift: enumValue(req.body.shift,["Morning","Day"] as const,"Day","Shift"),
+    session: str("session","Session",40), department: str("department","Department",80),
+    gender: enumValue(req.body.gender,["Male","Female","Other",""] as const,"","Gender"),
+    religion: str("religion","Religion",60), nationality: str("nationality","Nationality",80) || "Bangladeshi",
+    maritalStatus: str("maritalStatus","Marital status",40), birthCertificateNumber: str("birthCertificateNumber","Birth certificate number",60),
+    fatherPhone: str("fatherPhone","Father phone",60), fatherNid: str("fatherNid","Father NID",60),
+    fatherImage: optionalUrl(req.body.fatherImage,"Father image URL") || "",
+    motherPhone: str("motherPhone","Mother phone",60), motherNid: str("motherNid","Mother NID",60),
+    motherImage: optionalUrl(req.body.motherImage,"Mother image URL") || "",
+    guardianType: enumValue(req.body.guardianType,["Father","Mother","Relative",""] as const,"","Guardian type"),
+    guardianName: str("guardianName","Guardian name",200), guardianPhone: str("guardianPhone","Guardian phone",60),
+    guardianRelation: str("guardianRelation","Guardian relation",120),
+    presentDivision: str("presentDivision","Present division",80), presentDistrict: str("presentDistrict","Present district",80),
+    presentUpazila: str("presentUpazila","Present upazila",80), presentPostOffice: str("presentPostOffice","Present post office",120), presentAddress,
+    permanentDivision: str("permanentDivision","Permanent division",80), permanentDistrict: str("permanentDistrict","Permanent district",80),
+    permanentUpazila: str("permanentUpazila","Permanent upazila",80), permanentPostOffice: str("permanentPostOffice","Permanent post office",120), permanentAddressDetail: permanentDetail,
+    fatherOccupation: str("fatherOccupation","Father occupation",120),
+    parentLandAmount: numberValue(req.body.parentLandAmount,0,0,100000000),
+    guardianYearlyIncome: numberValue(req.body.guardianYearlyIncome,0,0,1000000000),
+    studentCategory: enumValue(req.body.studentCategory,["Civil","Defense",""] as const,"Civil","Student category"),
+    quota: enumValue(req.body.quota,["Not Applicable","Freedom Fighter","Disability","Ethnic Minority",""] as const,"Not Applicable","Quota"),
+    paymentStatus: "unpaid", applicationFee: 150, createdAt: new Date(), updatedAt: new Date(),
   };
+  // Fee comes from selected active event when supplied; never trust client fee.
+  if (doc.eventId) { try { const evCol=await emsAdmissionEventsCol(); const ev=await evCol.findOne({_id:parseId(doc.eventId),active:true}); if(ev) doc.applicationFee=numberValue(ev.applicationFee,150,0,1000000); } catch {} }
   const inserted = await col.insertOne(doc);
   await createNotification("New Admission", `${doc.studentName} applied for ${doc.classApplyingFor}.`);
-  res.status(201).json({ success: true, message: "Application submitted successfully", data: { _id: inserted.insertedId, trackingId: doc.trackingId, paymentStatus: doc.paymentStatus, applicationFee: doc.applicationFee } });
+  res.status(201).json({ success: true, message: "Application submitted successfully", data: { _id: inserted.insertedId, trackingId: doc.trackingId, status: doc.status, paymentStatus: doc.paymentStatus, applicationFee: doc.applicationFee } });
 }));
 
 app.get("/api/admissions", requireAdmin, catchAsync(async (req, res) => {
   const col = await admissionsCol();
   const filter: Filter<Document> = {};
   const status = queryString(req.query.status, 40); if (status) filter.status = status;
-  ok(res, await col.find(filter).sort({ createdAt: -1 }).toArray());
+  for (const k of ["classApplyingFor","shift","session","department","paymentStatus","eventId"]) { const v=queryString(req.query[k],120); if(v) filter[k]=v; }
+  ok(res, await col.find(filter).sort({ createdAt: -1 }).limit(2000).toArray());
 }));
 
 app.get("/api/admissions/:id", requireAdmin, catchAsync(async (req, res) => {
