@@ -135,7 +135,7 @@ interface UserDoc extends BaseDoc { id: string; email: string; emailVerified: bo
 interface NoticeDoc extends BaseDoc { title: string; content: string; category: string; featured: boolean; authorId: string; authorName: string; }
 interface ArticleDoc extends BaseDoc { title: string; slug: string; excerpt: string; content: string; coverImage: string | null; category: string; authorId: string; authorName: string; views: number; published: boolean; }
 interface TeacherDoc extends BaseDoc { name: string; role: "principal" | "vice-principal" | "teacher"; designation: string; subject: string; image: string | null; bio: string; email: string; phone: string; qualification: string; experience: string; facebook: string; address: string; order: number; }
-interface GoverningBodyDoc extends BaseDoc { name: string; position: string; image: string | null; isChairman: boolean; order: number; message?: string; }
+interface GoverningBodyDoc extends BaseDoc { name: string; position: string; image: string | null; isChairman: boolean; order: number; message?: string; phone?: string; email?: string; }
 interface ContactDoc extends BaseDoc { name: string; email: string; phone: string; subject: string; message: string; status: "new" | "read" | "replied" | "archived"; }
 interface AdmissionDoc extends BaseDoc { studentName: string; fatherName: string; motherName: string; birthDate: string; bloodGroup: string; classApplyingFor: string; previousClass: string; phone: string; email: string; currentAddress: string; permanentAddress: string; birthCertificateImage?: string; previousSchoolCertificateImage?: string; passportPhotosImage?: string; parentNidImage?: string; status: "pending" | "approved" | "rejected"; trackingId?: string; shift?: string; session?: string; department?: string; guardianName?: string; guardianPhone?: string; eventId?: string; medium?: string; level?: string; gender?: string; religion?: string; nationality?: string; maritalStatus?: string; birthCertificateNumber?: string; profileImage?: string; fatherPhone?: string; fatherNid?: string; fatherImage?: string; motherPhone?: string; motherNid?: string; motherImage?: string; guardianType?: string; guardianRelation?: string; presentDivision?: string; presentDistrict?: string; presentUpazila?: string; presentPostOffice?: string; presentAddress?: string; permanentDivision?: string; permanentDistrict?: string; permanentUpazila?: string; permanentPostOffice?: string; permanentAddressDetail?: string; fatherOccupation?: string; parentLandAmount?: number; guardianYearlyIncome?: number; studentCategory?: string; quota?: string; paymentStatus?: "unpaid" | "pending" | "paid" | "waived"; applicationFee?: number; }
 interface NotificationDoc extends BaseDoc { title: string; message: string; type: "info" | "success" | "warning" | "error"; read: boolean; readAt?: Date; }
@@ -1576,9 +1576,10 @@ app.get("/api/health", catchAsync(async (req, res) => {
 
 app.get("/api/home", catchAsync(async (_req, res) => {
   const [tCol, gCol, aCol, nCol, eCol, sCol] = await Promise.all([teachersCol(), governingCol(), articlesCol(), noticesCol(), eventsCol(), settingsCol()]);
-  const [principal, vicePrincipal, chairman, teachers, articles, notices, upcomingEvents, settings] = await Promise.all([
+  const [principal, vicePrincipal, chairman, governingBody, teachers, articles, notices, upcomingEvents, settings] = await Promise.all([
     tCol.findOne({ role: "principal" }), tCol.findOne({ role: "vice-principal" }),
     gCol.findOne({ isChairman: true }),
+    gCol.find({}).sort({ isChairman: -1, order: 1, createdAt: 1 }).toArray(),
     tCol.find({ role: "teacher" }).sort({ order: 1 }).toArray(),
     aCol.find({ published: { $ne: false } }).sort({ createdAt: -1 }).limit(3).toArray(),
     nCol.find({}).sort({ featured: -1, createdAt: -1 }).limit(4).toArray(),
@@ -1588,7 +1589,7 @@ app.get("/api/home", catchAsync(async (_req, res) => {
   ok(res, {
     school: { name: SCHOOL_NAME, short: SCHOOL_SHORT, tagline: SCHOOL_TAGLINE, motto: SCHOOL_MOTTO, eiin: SCHOOL_EIIN, established: SCHOOL_ESTABLISHED, address: SCHOOL_ADDRESS, phone: SCHOOL_PHONE, email: SCHOOL_EMAIL, facebook: settings?.facebook || SCHOOL_FACEBOOK, stats: STATS },
     hero: { slides: HERO_SLIDES, logo: LOGO_URL },
-    principal, vicePrincipal, chairman, teachers, latestArticles: articles, latestNotices: notices, upcomingEvents,
+    principal, vicePrincipal, chairman, governingBody, teachers, latestArticles: articles, latestNotices: notices, upcomingEvents,
   });
 }));
 
@@ -2040,7 +2041,7 @@ app.post("/api/governing-body", requireAdmin, catchAsync(async (req, res) => {
   const doc = {
     name: cleanString(req.body.name), position: cleanString(req.body.position),
     image: optionalUrl(req.body.image, "Member image URL"), isChairman: booleanValue(req.body.isChairman),
-    order: numberValue(req.body.order, 999, 0, 100000), message: boundedString(req.body.message, "Message", 20000),
+    order: numberValue(req.body.order, 999, 0, 100000), message: boundedString(req.body.message, "Message", 20000), phone: boundedString(req.body.phone, "Phone", 40), email: optionalEmail(req.body.email, "Email"),
     createdAt: new Date(), updatedAt: new Date(),
   };
   const result = await col.insertOne(doc);
@@ -2059,6 +2060,8 @@ app.patch("/api/governing-body/:id", requireAdmin, catchAsync(async (req, res) =
   if (body.isChairman !== undefined) update.isChairman = booleanValue(body.isChairman);
   if (body.order !== undefined) update.order = numberValue(body.order, 999, 0, 100000);
   if (body.message !== undefined) update.message = boundedString(body.message, "Message", 20000);
+  if (body.phone !== undefined) update.phone = boundedString(body.phone, "Phone", 40);
+  if (body.email !== undefined) update.email = optionalEmail(body.email, "Email");
   if (update.isChairman) await col.updateMany({ _id: { $ne: id } }, { $set: { isChairman: false } });
   const result = await col.findOneAndUpdate({ _id: id }, { $set: update }, { returnDocument: "after" });
   if (!result) throw new AppError("Member not found", 404);
