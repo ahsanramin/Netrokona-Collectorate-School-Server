@@ -194,6 +194,9 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("emsResults").createIndex({ session: 1, className: 1, section: 1, examName: 1, roll: 1 }),
     db.collection("emsServiceApplications").createIndex({ status: 1, createdAt: -1 }),
     db.collection("emsAdmissionEvents").createIndex({ active: 1, endDate: 1 }),
+    db.collection("emsStudents").createIndex({ studentId: 1 }, { unique: true, sparse: true }),
+    db.collection("emsRoutine").createIndex({ active: 1, className: 1, section: 1, day: 1, order: 1 }),
+    db.collection("emsSyllabus").createIndex({ active: 1, className: 1, subject: 1, order: 1 }),
   ]);
 }
 
@@ -220,6 +223,8 @@ const emsAttendanceCol = () => getDB().then((d) => d.collection<any>("emsAttenda
 const emsResultsCol = () => getDB().then((d) => d.collection<any>("emsResults"));
 const emsServicesCol = () => getDB().then((d) => d.collection<any>("emsServiceApplications"));
 const emsAdmissionEventsCol = () => getDB().then((d) => d.collection<any>("emsAdmissionEvents"));
+const emsRoutineCol = () => getDB().then((d) => d.collection<any>("emsRoutine"));
+const emsSyllabusCol = () => getDB().then((d) => d.collection<any>("emsSyllabus"));
 const activityCol = () => getDB().then((d) => d.collection<ActivityDoc>("activityLog"));
 
 /* ==========================================================================
@@ -2257,6 +2262,7 @@ app.delete("/api/admin/reviews/:id", requireAdmin, catchAsync(async (req, res) =
 
 /* EMS Phase 1: students, academic units, attendance, results, services, admission events. Payment is manual/status-only until a real gateway is connected. */
 const emsStudentDoc = (body:any) => ({
+  studentId: boundedString(body.studentId,"Student ID",80), photo: optionalUrl(body.photo,"Photo URL") || "",
   name: boundedString(body.name,"Student name",200), roll: boundedString(body.roll,"Roll",40),
   className: boundedString(body.className,"Class",80), section: boundedString(body.section,"Section",80),
   session: boundedString(body.session,"Session",40), shift: enumValue(body.shift,["Morning","Day"] as const,"Day","Shift"),
@@ -2272,8 +2278,20 @@ app.get("/api/ems/students", requireAdmin, catchAsync(async(req,res)=>{
 }));
 app.post("/api/ems/students", requireAdmin, catchAsync(async(req,res)=>{
   assertBody(req.body); validateRequired(req.body,["name","roll","className","section","session"]);
-  const col=await emsStudentsCol(); const doc={...emsStudentDoc(req.body),createdAt:new Date(),updatedAt:new Date()};
+  const col=await emsStudentsCol(); const base=emsStudentDoc(req.body); if(!base.studentId)base.studentId=`NCS-${base.session}-${base.className}-${base.roll}-${randomUUID().slice(0,4).toUpperCase()}`.replace(/\s+/g,"");
+  const doc={...base,createdAt:new Date(),updatedAt:new Date()};
   const r=await col.insertOne(doc); res.status(201).json({success:true,message:"Student added.",data:{_id:r.insertedId,...doc}});
+}));
+app.post("/api/ems/students/import", requireAdmin, catchAsync(async(req,res)=>{
+  assertBody(req.body); if(!Array.isArray(req.body.students)||!req.body.students.length)throw new AppError("Students array is required.",400);
+  const col=await emsStudentsCol(); let imported=0, skipped=0;
+  for(const row of req.body.students.slice(0,1000)){
+    if(!isRecord(row)||!cleanString(row.name)||!cleanString(row.roll)||!cleanString(row.className)){skipped++;continue;}
+    const base=emsStudentDoc({section:"Ka",session:"2027",...row});
+    if(!base.studentId)base.studentId=`NCS-${base.session}-${base.className}-${base.roll}-${randomUUID().slice(0,4).toUpperCase()}`.replace(/\s+/g,"");
+    try{await col.insertOne({...base,createdAt:new Date(),updatedAt:new Date()});imported++;}catch{skipped++;}
+  }
+  res.json({success:true,message:`Imported ${imported} students. Skipped ${skipped}.`,data:{imported,skipped}});
 }));
 app.patch("/api/ems/students/:id", requireAdmin, catchAsync(async(req,res)=>{
   assertBody(req.body); const col=await emsStudentsCol();
@@ -2317,6 +2335,15 @@ app.post("/api/ems/attendance", requireAdmin, catchAsync(async(req,res)=>{
   }
   res.json({success:true,message:`Attendance saved for ${saved} students.`,data:{saved}});
 }));
+app.get("/api/ems/attendance/summary", requireAdmin, catchAsync(async(req,res)=>{
+  const col=await emsAttendanceCol(); const filter:any={};
+  for(const k of ["date","className","section","session","shift"]){const v=queryString(req.query[k],80); if(v)filter[k]=v;}
+  const records=await col.find(filter).sort({date:-1,roll:1}).limit(2000).toArray();
+  const summary={total:records.length,present:0,absent:0,late:0,leave:0} as any;
+  for(const r of records)if(summary[r.status]!==undefined)summary[r.status]++;
+  summary.attendanceRate=summary.total?Math.round(((summary.present+summary.late)/summary.total)*1000)/10:0;
+  ok(res,{summary,records});
+}));
 app.delete("/api/ems/attendance/:id", requireAdmin, catchAsync(async(req,res)=>{
   const col=await emsAttendanceCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Attendance record"); msg(res,"Attendance record deleted");
 }));
@@ -2326,6 +2353,12 @@ app.get("/api/ems/results/lookup", catchAsync(async(req,res)=>{
   for(const k of ["className","section","session","examName","roll","shift"]){const v=queryString(req.query[k],120); if(v)filter[k]=v;}
   if(!filter.roll||!filter.className)throw new AppError("Class and roll are required.",400);
   const doc=await col.findOne(filter,{sort:{createdAt:-1}}); if(!doc)throw new AppError("Result not found. Please check the information.",404); ok(res,doc);
+}));
+app.get("/api/ems/results/merit", catchAsync(async(req,res)=>{
+  const col=await emsResultsCol(); const filter:any={published:true};
+  for(const k of ["className","section","session","examName","shift"]){const v=queryString(req.query[k],120); if(v)filter[k]=v;}
+  const items=await col.find(filter).sort({obtainedMarks:-1,gpa:-1,roll:1}).limit(500).toArray();
+  ok(res,items.map((r:any,i:number)=>({...r,meritPosition:i+1})));
 }));
 app.get("/api/ems/results", requireAdmin, catchAsync(async(req,res)=>{
   const col=await emsResultsCol(); const filter:any={}; for(const k of ["className","section","session","examName"]){const v=queryString(req.query[k],120); if(v)filter[k]=v;}
@@ -2383,12 +2416,60 @@ app.patch("/api/ems/admission-events/:id", requireAdmin, catchAsync(async(req,re
 app.delete("/api/ems/admission-events/:id", requireAdmin, catchAsync(async(req,res)=>{
   const col=await emsAdmissionEventsCol(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,"Admission event"); msg(res,"Admission event deleted");
 }));
+
+const emsContentDoc=(body:any)=>({title:boundedString(body.title,"Title",240),className:boundedString(body.className,"Class",80),section:boundedString(body.section,"Section",80),session:boundedString(body.session,"Session",40),shift:enumValue(body.shift,["Morning","Day"] as const,"Day","Shift"),department:boundedString(body.department,"Department",80),day:boundedString(body.day,"Day",40),period:boundedString(body.period,"Period",40),time:boundedString(body.time,"Time",80),subject:boundedString(body.subject,"Subject",160),teacher:boundedString(body.teacher,"Teacher",200),description:boundedString(body.description,"Description",5000),fileUrl:optionalUrl(body.fileUrl,"File URL")||"",order:numberValue(body.order,0,0,100000),active:booleanValue(body.active ?? true)});
+for(const [route,colFn,label] of [["routine",emsRoutineCol,"Routine"],["syllabus",emsSyllabusCol,"Syllabus"]] as const){
+  app.get(`/api/ems/${route}`, catchAsync(async(req,res)=>{
+    const col=await colFn(); const filter:any={};
+    if(req.query.all!=="1")filter.active=true;
+    for(const k of ["className","section","session","shift","department","day","subject"]){const v=queryString(req.query[k],120); if(v)filter[k]=v;}
+    ok(res, await col.find(filter).sort({order:1,day:1,period:1,subject:1,createdAt:-1}).limit(1000).toArray());
+  }));
+  app.post(`/api/ems/${route}`, requireAdmin, catchAsync(async(req,res)=>{
+    assertBody(req.body); validateRequired(req.body,["title"]); const col=await colFn();
+    const doc={...emsContentDoc(req.body),createdAt:new Date(),updatedAt:new Date()}; const r=await col.insertOne(doc);
+    res.status(201).json({success:true,message:`${label} item added.`,data:{_id:r.insertedId,...doc}});
+  }));
+  app.patch(`/api/ems/${route}/:id`, requireAdmin, catchAsync(async(req,res)=>{
+    assertBody(req.body); const col=await colFn(); const r=await col.updateOne({_id:parseId(req.params.id)},{$set:{...emsContentDoc(req.body),updatedAt:new Date()}});
+    if(!r.matchedCount)throw new AppError(`${label} item not found`,404); msg(res,`${label} item updated`);
+  }));
+  app.delete(`/api/ems/${route}/:id`, requireAdmin, catchAsync(async(req,res)=>{
+    const col=await colFn(); const r=await col.deleteOne({_id:parseId(req.params.id)}); assertDeleted(r.deletedCount,`${label} item`); msg(res,`${label} item deleted`);
+  }));
+}
+const normalizePhone=(v:any)=>String(v||"").replace(/\D/g,"").replace(/^88/,"");
+app.get("/api/ems/student-portal", publicFormLimiter, catchAsync(async(req,res)=>{
+  const idOrRoll=queryString(req.query.studentId,80)||queryString(req.query.roll,80);
+  const phone=normalizePhone(queryString(req.query.phone,60));
+  if(!idOrRoll||!phone)throw new AppError("Student ID or roll and guardian phone are required.",400);
+  const col=await emsStudentsCol();
+  const candidates=await col.find({$or:[{studentId:idOrRoll},{roll:idOrRoll}]}).limit(50).toArray();
+  const student=candidates.find((s:any)=>normalizePhone(s.guardianPhone)===phone);
+  if(!student)throw new AppError("Student not found. Please check ID/roll and guardian phone.",404);
+  const attCol=await emsAttendanceCol(); const attendance=await attCol.find({studentId:String(student._id)}).sort({date:-1}).limit(500).toArray();
+  const summary={total:attendance.length,present:0,absent:0,late:0,leave:0} as any;
+  for(const r of attendance)if(summary[r.status]!==undefined)summary[r.status]++;
+  summary.attendanceRate=summary.total?Math.round(((summary.present+summary.late)/summary.total)*1000)/10:0;
+  const resCol=await emsResultsCol();
+  const results=await resCol.find({published:true,roll:student.roll,className:student.className,section:student.section,session:student.session}).sort({createdAt:-1}).limit(100).toArray();
+  const {guardianPhone,email,address,...safeStudent}=student;
+  ok(res,{student:safeStudent,attendanceSummary:summary,recentAttendance:attendance.slice(0,30),results});
+}));
+app.get("/api/admissions/admit-card", publicFormLimiter, catchAsync(async(req,res)=>{
+  const trackingId=queryString(req.query.trackingId,80); const phone=queryString(req.query.phone,60);
+  if(!trackingId||!phone)throw new AppError("Tracking ID and phone are required.",400);
+  const col=await admissionsCol(); const doc=await col.findOne({trackingId,phone});
+  if(!doc)throw new AppError("Application not found. Please check tracking ID and phone.",404);
+  if(doc.status!=="approved"||!["paid","waived"].includes(doc.paymentStatus||"unpaid"))throw new AppError(`Admit card is not available yet. Application status: ${doc.status}. Payment status: ${doc.paymentStatus||"unpaid"}.`,403);
+  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,fatherName:doc.fatherName,motherName:doc.motherName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",department:doc.department||"",guardianName:doc.guardianName||"",phone:doc.phone,photo:doc.passportPhotosImage||"",status:doc.status,paymentStatus:doc.paymentStatus,applicationFee:doc.applicationFee ?? 150});
+}));
 app.get("/api/admissions/track", catchAsync(async(req,res)=>{
   const trackingId=queryString(req.query.trackingId,80); const phone=queryString(req.query.phone,60);
   if(!trackingId||!phone)throw new AppError("Tracking ID and phone are required.",400);
   const col=await admissionsCol(); const doc=await col.findOne({trackingId,phone});
   if(!doc)throw new AppError("Application not found. Please check tracking ID and phone.",404);
-  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",status:doc.status,paymentStatus:doc.paymentStatus||"unpaid",applicationFee:doc.applicationFee ?? 150,createdAt:doc.createdAt});
+  ok(res,{trackingId:doc.trackingId,studentName:doc.studentName,classApplyingFor:doc.classApplyingFor,shift:doc.shift||"",session:doc.session||"",department:doc.department||"",guardianName:doc.guardianName||"",status:doc.status,paymentStatus:doc.paymentStatus||"unpaid",applicationFee:doc.applicationFee ?? 150,createdAt:doc.createdAt});
 }));
 
 app.post("/api/contacts", publicFormLimiter, catchAsync(async (req, res) => {
