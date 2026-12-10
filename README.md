@@ -10,7 +10,6 @@
 
 ## 📌 Overview
 
-The **Netrokona Collectorate School Server** is the production backend API powering the [Netrokona Collectorate School website](https://netrokona-collectorate-school.vercel.app) and its Education Management System (EMS). Built as a premium, SaaS-level, single-file TypeScript server, it handles authentication, admissions with tracking IDs, results and merit lists, attendance, routine and syllabus data, gallery uploads, notices, articles, events, achievements, teacher and governing-body profiles, website reviews, and full admin services.
 
 The API is designed for reliability on serverless infrastructure: strict input validation, security headers, rate limiting, request IDs, pagination, image-upload checks, and consistent JSON responses make it safe and predictable for the connected Next.js client.
 
@@ -39,8 +38,6 @@ The API is designed for reliability on serverless infrastructure: strict input v
 | # | Feature | Description |
 |---|---------|-------------|
 | 1 | 🔐 Authentication | Better Auth based sign-in with Google OAuth support and secure session cookies. |
-| 2 | 🎓 Online Admission | Admission events, multi-step applications, tracking IDs, fee/payment status and admit-card eligibility. |
-| 3 | 📊 Results & Merit Lists | Result publishing, public result lookup and merit-list generation. |
 | 4 | 🗓️ Routine & Syllabus | Class routine and syllabus management with public read APIs. |
 | 5 | 👩‍🏫 People Management | Teachers, principal, chairman and governing-body profiles with photos and contact fields. |
 | 6 | 🖼️ Gallery & Uploads | Validated image uploads (JPEG/PNG/WebP, size limits, magic-byte checks) with gallery CRUD. |
@@ -72,7 +69,6 @@ The API is designed for reliability on serverless infrastructure: strict input v
 
 ```text
 Netrokona-Collectorate-School-Server/
-├── index.ts          # Complete API server (routes, auth, EMS, uploads)
 ├── package.json      # Scripts and dependencies
 ├── tsconfig.json     # TypeScript configuration
 ├── vercel.json       # Vercel deployment configuration
@@ -142,7 +138,6 @@ Copy `.env.example` to `.env` and provide your own values for the variables list
 
 ## 🎓 What I Learned
 
-- Designing a complete REST API surface for a real school website and EMS.
 - Securing a public API with validation, allowlists, rate limiting and security headers.
 - Handling authentication sessions and OAuth callbacks correctly across domains.
 - Optimizing MongoDB usage and response caching for serverless deployment.
