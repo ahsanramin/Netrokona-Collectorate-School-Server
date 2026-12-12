@@ -2287,6 +2287,26 @@ app.delete("/api/contacts/:id", requireAdmin, catchAsync(async (req, res) => {
 app.post("/api/admissions", publicFormLimiter, catchAsync(async (req, res) => {
   assertBody(req.body);
   validateRequired(req.body, ["studentName", "fatherName", "motherName", "classApplyingFor", "phone"]);
+  const requiredDocuments: [string, string][] = [
+    ["birthCertificateImage", "Birth Certificate"],
+    ["previousSchoolCertificateImage", "Previous School Certificate"],
+    ["passportPhotosImage", "Passport Size Photos"],
+    ["parentNidImage", "Parent's NID Copy"],
+  ];
+  const missingDocuments = requiredDocuments
+    .filter(([key]) => {
+      const value = key === "passportPhotosImage"
+        ? req.body.passportPhotosImage || req.body.profileImage
+        : req.body[key];
+      return typeof value !== "string" || !value.trim();
+    })
+    .map(([, label]) => label);
+  if (missingDocuments.length > 0) {
+    throw new AppError(
+      `All 4 documents are required. Please upload: ${missingDocuments.join(", ")}.`,
+      400
+    );
+  }
   const profileImage = optionalUrl(req.body.profileImage || req.body.passportPhotosImage, "Profile picture URL") || "";
   if (!profileImage) throw new AppError("Profile picture is required.", 400);
   const col = await admissionsCol();
